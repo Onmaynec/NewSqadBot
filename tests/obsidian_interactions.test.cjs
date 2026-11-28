@@ -145,7 +145,7 @@ function harness({authorized = true, mobile = false, role = "owner", dirty = fal
     }
   }
   vm.runInNewContext(script, {document, window, MutationObserver, Date, Intl,
-    queueMicrotask: fn => fn()}, {filename: "obsidian.js", timeout: 1500});
+    queueMicrotask: fn => fn(), setTimeout, clearTimeout}, {filename: "obsidian.js", timeout: 1500});
 
   function key(key, props = {}) {
     const event = {key, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false,

@@ -6,6 +6,7 @@ Never started by production code. Accessible at 127.0.0.1 only.
 from __future__ import annotations
 
 import tempfile
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +14,7 @@ from aiohttp import web
 
 from app.config import GUILD_ID
 from app.core.database import Database, migrate
+from app.models import Application
 from app.services import store
 from app.web.auth import hash_password
 from app.web.server import create_app
@@ -78,6 +80,12 @@ def main():
         item = await store.save_product(database, GUILD_ID, sku="qa_order", title="QA test order",
             price_minor=2000, stock=3)
         await store.make_order(database, GUILD_ID, 2, item.id, 9001)
+        now = int(time.time())
+        async with database.session() as session:
+            session.add_all([Application(guild_id=GUILD_ID, user_id=100+i,
+                username=f"qa_candidate_{i}", name=f"Кандидат QA {i:02d}", age=21,
+                gender="male", inviter="Тест", created_at=now-i, status="pending")
+                for i in range(65)])
 
     app.on_startup.append(seed)
 

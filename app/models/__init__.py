@@ -11,7 +11,7 @@ from app.models.moderation import ModerationAction, ModerationCase
 from app.models.party import PartyListing, PartyMember
 from app.models.progression import ExperienceAward, MemberProfile, MemberProgress
 from app.models.roles import LevelRoleReward, RolePanel, RolePanelOption, TemporaryRole, WelcomeDelivery
-from app.models.staff import StaffOperation, StaffTask, StaffTemplate
+from app.models.staff import StaffOperation, StaffTask, StaffTemplate, WorkspaceView
 from app.models.statistics import StatsDay, StatsPanel, StatsPresence, StatsReceipt, StatsServerDay
 from app.models.store import (
     StoreOrder,
@@ -33,7 +33,7 @@ from app.models.tickets import Ticket, TicketCategory, TicketEvent, TicketPanel,
 from app.models.voice import VoiceRoom, VoiceRoomAccess
 
 __all__ = (
-    "StaffTask", "StaffTemplate", "StaffOperation",
+    "StaffTask", "StaffTemplate", "StaffOperation", "WorkspaceView",
     "StoreProduct", "StoreOrder", "StoreOrderEvent", "StorePanel", "StorePromo", "StoreStockMovement", "StoreOrderAudit",
     "Base", "Announcement", "AnnouncementTemplate", "AuditEntry", "EventReceipt", "GuildSetting", "OutboxEvent", "ScheduledJob",
     "Application", "ApplicationEvent", "ApplicationFormType", "ApplicationChecklistItem",

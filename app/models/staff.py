@@ -53,3 +53,18 @@ class StaffOperation(Base):
     summary: Mapped[str] = mapped_column(String(240), nullable=False, default="")
     created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
     updated_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class WorkspaceView(Base):
+    """Local owner's reusable, explicitly saved queue filters."""
+    __tablename__ = "workspace_views"
+    __table_args__ = (
+        UniqueConstraint("guild_id", "operator_id", "title", name="uq_workspace_view_title"),
+        Index("ix_workspace_views_owner", "guild_id", "operator_id"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    guild_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    operator_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    title: Mapped[str] = mapped_column(String(80), nullable=False)
+    filters_json: Mapped[str] = mapped_column(String(1000), nullable=False)
+    updated_at: Mapped[int] = mapped_column(BigInteger, nullable=False)

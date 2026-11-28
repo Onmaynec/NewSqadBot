@@ -192,3 +192,95 @@ test("real Chromium: Commerce 2.0 promo, order management, reservation setting a
   await expect(host.getByRole("link", {name:"Экспорт CSV"})).toHaveAttribute("href","/api/v1/store/orders/export");
   expect(errors).toEqual([]);
 });
+
+
+test("Workspace 2.0: virtual queue, saved view, exact order record, draft and notification", async ({page}) => {
+  const errors=[];
+  page.on("pageerror", err=>errors.push(err.message));
+  await login(page);
+  const host=page.locator("#portal-section");
+  await page.locator('#navigation .nav-item[aria-label="Единая очередь"]').click();
+  await expect(host.getByText("Страница 1 · 50 из 66",{exact:true})).toBeVisible();
+  const virtual=host.locator(".ob-virtual-list");
+  await expect(virtual).toBeVisible();
+  expect(await virtual.locator(".ob-virtual-item").count()).toBeLessThan(50);
+  await virtual.evaluate(node=>node.scrollTop=node.scrollHeight);
+  await expect(virtual.locator('[data-virtual-index="49"]')).toBeVisible();
+  await Promise.all([page.waitForResponse(r=>r.url().includes("/api/staff/inbox?")&&r.ok()),host.getByRole("button",{name:"Обновить",exact:true}).click()]);
+  await expect(virtual.locator('[data-virtual-index="49"]')).toBeVisible();
+  await host.getByRole("button",{name:"Далее →",exact:true}).click();
+  await expect(host.getByText("Страница 2 · 16 из 66",{exact:true})).toBeVisible();
+  await host.getByLabel("Тип обращений").selectOption("order");
+  await expect(host.getByText("Страница 1 · 1 из 1",{exact:true})).toBeVisible();
+  await host.getByLabel("Имя представления").fill("QA Заказы");
+  await host.getByRole("button",{name:"Сохранить новое",exact:true}).click();
+  await expect(host.getByLabel("Сохранённое представление").locator("option",{hasText:"QA Заказы"})).toHaveCount(1);
+  await page.getByLabel("Рабочее пространство",{exact:true}).selectOption("commerce");
+  await expect(page.locator('#navigation .nav-item[aria-label="Роли"]')).toHaveCount(0);
+  await page.locator('#navigation .nav-item[aria-label="Обзор"]').click();
+  await page.locator('#navigation .nav-item[aria-label="Единая очередь"]').click();
+  const saved=host.getByLabel("Сохранённое представление");
+  await saved.selectOption({label:"QA Заказы"});
+  await expect(host.getByText("Страница 1 · 1 из 1",{exact:true})).toBeVisible();
+  const row=host.locator(".staff-row").filter({hasText:"QA test order"});
+  await row.getByRole("button",{name:"Участник",exact:true}).click();
+  const dialog=page.getByRole("dialog",{name:"Карточка участника"});
+  await expect(dialog).toContainText("Discord ID: 2");
+  await expect(dialog).toContainText("QA test order");
+  await dialog.getByRole("button",{name:"Открыть",exact:true}).click();
+  await expect(page.locator("#breadcrumb")).toHaveText("Магазин заказов");
+  const order=host.locator(".staff-row").filter({hasText:"QA test order"});
+  await expect(order).toHaveCount(1);
+  await order.getByRole("button",{name:"Управление",exact:true}).click();
+  await order.getByLabel("Внутренняя заметка").fill("Черновик остаётся на месте");
+  await page.locator("#notice-button").click();
+  await expect(page.locator("#leave-dialog")).toBeVisible();
+  await page.locator("#stay-here").click();
+  await expect(order.getByLabel("Внутренняя заметка")).toHaveValue("Черновик остаётся на месте");
+  await page.locator("#notice-button").click();
+  await page.locator("#leave-anyway").click();
+  await expect(page.locator("#breadcrumb")).toHaveText("Уведомления");
+  await host.getByLabel("Тип уведомления").selectOption("order_new");
+  const notice=host.locator(".portal-notice").filter({has:page.locator("strong").filter({hasText:/^Новый заказ$/})});
+  await expect(notice).toHaveCount(1);
+  await expect(host.locator(".portal-notice")).toHaveCount(1);
+  await notice.getByRole("button",{name:"Открыть",exact:true}).click();
+  await expect(host).toContainText("QA test order");
+  expect(errors).toEqual([]);
+});
+
+test("Workspace 2.0: global search cancels stale requests and opens exact record", async ({page}) => {
+  await login(page);
+  let started;
+  const requestStarted=new Promise(resolve=>{started=resolve;});
+  await page.route("**/api/workspace/search?**", async route=>{
+    const url=new URL(route.request().url());
+    if(url.searchParams.get("q")==="Кандидат QA 01"){
+      started();
+      await new Promise(resolve=>setTimeout(resolve,650));
+    }
+    await route.continue().catch(()=>{});
+  });
+  await page.keyboard.press("Control+k");
+  const field=page.locator("#command-input");
+  await field.fill("Кандидат QA 01");
+  await requestStarted;
+  await field.fill("QA test order");
+  const result=page.locator("#command-results").getByRole("option").filter({hasText:"QA test order"});
+  await expect(result).toBeVisible();
+  await expect(page.locator("#command-results")).not.toContainText("Кандидат QA 01");
+  await result.click();
+  await expect(page.locator("#breadcrumb")).toHaveText("Магазин заказов");
+  await expect(page.locator("#portal-section")).toContainText("QA test order");
+  await expect(page.locator("#portal-section")).not.toContainText("Каталог товаров");
+});
+
+test("Workspace 2.0: small screens keep bounded pages and no horizontal overflow",async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await login(page);
+  await page.locator("#menu-toggle").click();
+  await page.locator('#navigation .nav-item[aria-label="Единая очередь"]').click();
+  await expect(page.locator("#portal-section")).toContainText("Страница 1");
+  await expect(page.locator(".ob-virtual-list")).toHaveCount(0);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+});

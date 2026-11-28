@@ -43,13 +43,10 @@
     return node;
   };
   const notify = message => window.portalToast(message);
-  const fail = err => window.portalToast(err.message || "Операция не выполнена", true);
-  const drafts = new Map();
-  const track = (node) => {
-    drafts.set(node, node.value); return node;
-  };
-  const changed = () => [...drafts].some(([node, value]) => node.isConnected && node.value !== value);
-  const saved = (nodes) => { for (const node of nodes) drafts.set(node, node.value); };
+  const fail = err => {if(!window.ObsidianUI.isAbort(err))window.portalToast(err.message || "Операция не выполнена", true);};
+  const UI=window.ObsidianUI;
+  const track=UI.track, changed=UI.hasDraft;
+  const saved = nodes => UI.saved(UI.snapshot(nodes));
   const refresh = () => window.portalReload();
   const currencies = [["RUB", "RUB · ₽"], ["EUR", "EUR · €"], ["USD", "USD · $"]];
   const types = [["digital", "Цифровой товар"], ["nitro_gift", "Подарок Nitro"],
@@ -105,8 +102,9 @@
     visible.checked = true;
     const position = input("Позиция в каталоге", "0", "number");
     position.min = "-999"; position.max = "999";
-    const controls = [sku, name, description, category, subcategory, variant, image, fulfillment, price, currency, stock, position];
+    const controls = [sku, name, description, category, subcategory, variant, image, fulfillment, price, currency, stock, position, visible];
     const save = button("Сохранить товар", async () => {
+      const snapshot=UI.snapshot(controls);
       try {
         const amount = Number(stock.value), sortOrder = Number(position.value);
         if (!Number.isInteger(amount) || !Number.isInteger(sortOrder)) {
@@ -123,12 +121,12 @@
           fulfillment_hours:fulfillment.value === "" ? null : Number(fulfillment.value),
         }});
         notify("Товар сохранён");
-        saved(controls); refresh();
+        UI.saved(snapshot); if(section.isConnected)refresh();
       } catch (err) {fail(err);}
     }, "primary");
     section.append(form(track(sku), track(name), track(description), track(category),
       track(subcategory), track(variant), track(image), track(fulfillment),
-      track(price), track(currency), track(stock), visible, track(position), save));
+      track(price), track(currency), track(stock), track(visible), track(position), save));
     const list = el("div", "staff-list");
     const selected = new Set();
     const catalogSearch = input("Поиск по каталогу");
@@ -156,14 +154,15 @@
       const checkbox = input("Выбрать " + item.sku, "", "checkbox");
       checkbox.addEventListener("change", () => checkbox.checked ? selected.add(item.sku) : selected.delete(item.sku));
       entry.prepend(checkbox);
-      entry.append(button("Редактировать", () => {
+      entry.append(button("Редактировать", async () => {
+        if(!await window.portalConfirmDiscard())return;
         sku.value = item.sku; name.value = item.title; description.value = item.description;
         category.value = item.category; price.value = priceText(item.price_minor);
         currency.value = item.currency; stock.value = item.stock === null ? "-1" : item.stock;
         position.value = item.sort_order; visible.checked = item.active;
         subcategory.value = item.subcategory || ""; variant.value = item.variant || "";
         image.value = item.image_url || ""; fulfillment.value = item.fulfillment_hours ?? "";
-        name.focus();
+        saved(controls); name.focus();
       }));
       entry.append(button(item.active ? "Скрыть" : "Показать", async () => {
         try {
@@ -191,8 +190,8 @@
     return section;
   }
 
-  async function orderSection() {
-    const section = card("Заказы покупателей",
+  async function orderSection(focusedId = null) {
+    const section = card(focusedId ? "Заказ #"+focusedId : "Заказы покупателей",
       "Отметка покупателя «Я оплатил» НЕ подтверждает реальное получение денег. Проверяйте оплату вручную.");
     const filter = select("Фильтр заказов", statuses, "");
     const area = el("div", "staff-list");
@@ -200,14 +199,17 @@
     const search = input("Номер, товар, артикул, Discord ID");
     const prioritySort = select("Сортировка", [["0","Новые сначала"], ["1","Срочные сначала"]], "0");
     let offset = 0, hasMore = false, requestVersion = 0;
-    const prev = button("Предыдущая страница", () => {offset = Math.max(0, offset-20); void load().catch(fail);});
-    const next = button("Следующая страница", () => {if (hasMore) {offset += 20; void load().catch(fail);}});
+    const gate=UI.requestGate();
+    const prev = button("Предыдущая страница", async () => {if(await window.portalConfirmDiscard()){offset = Math.max(0, offset-20); void load().catch(fail);}});
+    const next = button("Следующая страница", async () => {if (hasMore && await window.portalConfirmDiscard()) {offset += 20; void load().catch(fail);}});
     async function load() {
       const version = ++requestVersion;
+      const job=gate.begin();
       const url = "/api/v1/store/orders?" + new URLSearchParams({status:filter.value, q:search.value.trim(),
         priority:prioritySort.value, offset:String(offset), limit:"20"});
-      const result = await api(url);
-      if (version !== requestVersion) return;
+      const result = focusedId ? {items:[(await api("/api/v1/store/orders/"+focusedId,{signal:job.signal})).order],has_more:false}
+        : await api(url,{signal:job.signal});
+      if (version !== requestVersion || !job.current()) return;
       area.replaceChildren();
       hasMore = result.has_more; prev.disabled = offset === 0; next.disabled = !hasMore;
       count.textContent = "Страница " + (Math.floor(offset/20)+1) + " · Показано заказов: " + result.items.length;
@@ -237,13 +239,14 @@
           } catch (err) {fail(err);}
         });
         entry.append(details);
+        entry.append(button("Участник",()=>{void window.ObsidianWorkspace.openMember(item.user_id);}));
         const manage = button("Управление", () => {
-          if (editor.isConnected) {editor.remove(); return;}
-          entry.append(editor);
+          if (editor.isConnected) {editor.hidden=!editor.hidden;return;}
+          entry.append(editor);[priority,assignee,note,dispute,refund].forEach(track);
         });
-        const priority = track(select("Приоритет", [["0","Обычный"],["1","Высокий"],["2","Срочный"]], item.priority));
-        const assignee = track(input("Discord ID ответственного", item.assignee_id || "", "text", 20));
-        const note = track(textarea("Внутренняя заметка", item.seller_note || "", 1000));
+        const priority = select("Приоритет", [["0","Обычный"],["1","Высокий"],["2","Срочный"]], item.priority);
+        const assignee = input("Discord ID ответственного", item.assignee_id || "", "text", 20);
+        const note = textarea("Внутренняя заметка", item.seller_note || "", 1000);
         const dispute = select("Спор", [["","Без изменений"],["open","Открыть спор"],["resolved","Разрешить спор"]], "");
         const refund = input("Возврат (фактически выплаченная сумма)", "", "text", 12);
         const editor = form(priority, assignee, note, dispute, refund,
@@ -257,8 +260,10 @@
                 body.expected_refunded_minor = item.refunded_minor;
                 if (!await ask("Подтверждаете, что возврат уже выполнен вручную? Бот деньги не переводит.")) return;
               }
+              const snapshot=UI.snapshot([priority,assignee,note,dispute,refund]);
               await api("/api/v1/store/orders/" + item.id + "/manage", {method:"POST",body});
-              saved([priority,assignee,note]); notify("Данные заказа сохранены"); await load();
+              UI.saved(snapshot); notify("Данные заказа сохранены");
+              if(section.isConnected&&await window.portalConfirmDiscard())await load();
             } catch (err) {fail(err);}
           }, "primary"),
           button("Приватный канал заказа", async () => {
@@ -284,26 +289,27 @@
             try {
               await api("/api/v1/store/orders/" + item.id + "/action",
                 {method:"POST",body:{action}});
-              notify("Статус заказа обновлён"); await load();
+              notify("Статус заказа обновлён"); if(section.isConnected&&await window.portalConfirmDiscard())await load();
             } catch (err) {fail(err);}
           }, style));
         }
         area.append(entry);
       }
     }
-    const resetLoad = () => {offset = 0; void load().catch(fail);};
+    const resetLoad = async () => {if(await window.portalConfirmDiscard()){offset = 0; void load().catch(fail);}};
     filter.addEventListener("change", () => {
       exportLink.href = "/api/v1/store/orders/export" + (filter.value ? "?status=" + encodeURIComponent(filter.value) : "");
       resetLoad();
     });
     prioritySort.addEventListener("change", resetLoad);
     search.addEventListener("change", resetLoad);
-    const refreshButton = button("Обновить заказы", () => {void load().catch(fail);});
+    const refreshButton = button("Обновить заказы", async () => {if(await window.portalConfirmDiscard())void load().catch(fail);});
     const exportLink = el("a", "button secondary", "Экспорт CSV");
     exportLink.href = "/api/v1/store/orders/export";
     exportLink.setAttribute("download", "store-orders.csv");
     exportLink.title = "До 10 000 последних заказов в выбранном статусе";
-    section.append(form(search, filter, prioritySort, refreshButton, exportLink), count, area, form(prev,next));
+    if(focusedId)section.append(button("← Все заказы",()=>{void window.portalReload();}),count,area);
+    else section.append(form(search, filter, prioritySort, refreshButton, exportLink), count, area, form(prev,next));
     await load();
     return section;
   }
@@ -317,18 +323,20 @@
     const payment = track(textarea("Инструкция по оплате для покупателей",
       settings.payment_instructions, 650));
     const saveButton = button("Сохранить настройки", async () => {
+      const snapshot=UI.snapshot([channel,payment]);
       try {
         await api("/api/v1/store/settings", {method:"POST", body:{
           staff_channel_id:channel.value.trim(), payment_instructions:payment.value.trim(),
         }});
-        saved([channel,payment]); notify("Настройки магазина обновлены");
+        UI.saved(snapshot); notify("Настройки магазина обновлены");
       } catch (err) {fail(err);}
     }, "primary");
     const reserve = track(input("Срок нового резерва (минут)", settings.reservation_minutes, "number"));
     section.append(form(channel, payment, saveButton), form(reserve, button("Сохранить срок резервов", async () => {
+      const snapshot=UI.snapshot([reserve]);
       try {
         await api("/api/v1/store/settings", {method:"POST", body:{reservation_minutes:Number(reserve.value)}});
-        saved([reserve]); notify("Срок сохранён");
+        UI.saved(snapshot); notify("Срок сохранён");
       } catch (err) {fail(err);}
     })),
       el("p", "portal-muted", "Канал обязан быть скрыт от @everyone. "
@@ -342,14 +350,15 @@
     const percent = track(input("Скидка (%)", "10", "number"));
     const max = track(input("Лимит применений (пусто — безлимит)", "", "number"));
     const expiry = track(input("Действует до", "", "datetime-local"));
-    const active = select("Статус промокода", [["true","Активен"],["false","Неактивен"]], "true");
+    const active = track(select("Статус промокода", [["true","Активен"],["false","Неактивен"]], "true"));
     section.append(form(code, percent, max, expiry, active, button("Сохранить промокод", async () => {
+      const snapshot=UI.snapshot([code,percent,max,expiry,active]);
       try {
         await api("/api/v1/store/promos", {method:"POST",body:{code:code.value,
           percent:Number(percent.value), max_uses:max.value ? Number(max.value) : null,
           expires_at:expiry.value ? Math.floor(new Date(expiry.value).getTime()/1000) : null,
           active:active.value === "true"}});
-        saved([code,percent,max,expiry]); refresh();
+        UI.saved(snapshot); if(section.isConnected)refresh();
       } catch (err) {fail(err);}
     }, "primary")));
     const {items} = await api("/api/v1/store/promos");
@@ -361,7 +370,7 @@
         code.value = item.code; percent.value = item.percent; max.value = item.max_uses ?? "";
         const date = item.expires_at ? new Date(item.expires_at * 1000) : null;
         expiry.value = date ? new Date(date.getTime() - date.getTimezoneOffset()*60000).toISOString().slice(0,16) : "";
-        active.value = String(item.active);
+        active.value = String(item.active);saved([code,percent,max,expiry,active]);
       }));
       list.append(entry);
     }
@@ -424,5 +433,5 @@
   window.StaffCenter.loaders["Магазин заказов"] = storePage;
   window.StaffCenter.descriptions["Магазин заказов"] =
     "Реальные товары, частные заказы, ручная оплата и история продавца.";
-  window.StoreConsole = {hasDraft: changed};
+  window.StoreConsole = {hasDraft: changed,record: orderSection};
 })();

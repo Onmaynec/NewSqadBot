@@ -97,15 +97,18 @@
   let latestLoad = 0;
   async function load(group, loader) {
     const loadId = ++latestLoad;
+    const signal = window.portalReadSignal();
     const host = root();
     host.replaceChildren(section(group, descriptions[group] || "Данные сообщества."),
                          e("div", "portal-loader", "Получаем данные из Discord..."));
     try {
       const node = await loader();
-      if (window.portalGroup() !== group || loadId !== latestLoad) return;
+      if (window.portalGroup() !== group || loadId !== latestLoad || signal.aborted) return;
       host.replaceChildren(section(group, descriptions[group]), node);
+      for(const field of node.querySelectorAll("form.manager-form input,form.manager-form textarea,form.manager-form select"))
+        window.ObsidianUI.track(field);
     } catch (error) {
-      if (window.portalGroup() !== group || loadId !== latestLoad) return;
+      if (window.portalGroup() !== group || loadId !== latestLoad || signal.aborted) return;
       const failure = info("Не удалось загрузить данные", error.message);
       failure.append(button("Повторить загрузку", () => { void render(group); }));
       host.replaceChildren(section(group, descriptions[group]), failure);
@@ -309,49 +312,70 @@
     await update();wrap.append(toolbar,body);return wrap;
   }
   async function noticePage() {
-    const wrap = e("div", "portal-stack");
-    const head = e("div", "portal-toolbar");
-    const reload = button("Обновить", () => {void render("Уведомления");});
-    const markAll = button("Прочитать все", async () => {
-      try {
-        await api("/api/portal/notifications/all/read", {method:"POST", body:{}});
-        await refreshNoticeBadge();
-        await render("Уведомления");
-      } catch (error) {window.portalToast(error.message, true);}
-    }, "primary");
-    head.append(e("span", "portal-muted", "Уведомления доступны только вашей Discord-учётной записи."),
-                reload,markAll);
-    wrap.append(head);
-    const result = await api("/api/portal/notifications");
-    if (result.requires_discord) {
-      wrap.append(info("Нужен вход через Discord", "Локальный пароль используется только для конфигурации."));
-      markAll.disabled = true;return wrap;
+    const UI=window.ObsidianUI, wrap=e("div","portal-stack");
+    const head=e("div","ob-workspace-toolbar"), list=e("div","staff-list");
+    const filter=UI.select("Прочитанность",[["all","Все"],["unread","Непрочитанные"],["read","Прочитанные"]]);
+    const kind=UI.select("Тип уведомления",[["all","Все типы"]]);
+    const summary=e("p","portal-muted");summary.setAttribute("role","status");
+    let page=1,hasNext=false,loading=false,initialized=false;
+    const gate=UI.requestGate();
+    const prev=button("← Назад",()=>{if(page>1){page--;void load();}});
+    const next=button("Далее →",()=>{if(hasNext){page++;void load();}});
+    const markAll=button("Прочитать все",async()=>{
+      try{
+        await api("/api/portal/notifications/all/read",{method:"POST",body:{}});
+        await refreshNoticeBadge();page=1;if(wrap.isConnected)await load();
+      }catch(error){if(!UI.isAbort(error))window.portalToast(error.message,true);}
+    },"primary");
+    async function load(){
+      const job=gate.begin();loading=true;prev.disabled=next.disabled=true;
+      try{
+        const params=new URLSearchParams({page:String(page),limit:"25",read:filter.value,kind:kind.value});
+        const result=await api("/api/portal/notifications"+"?"+params,{signal:job.signal});
+        if(!job.current())return;
+        if(result.requires_discord){
+          markAll.disabled=true;summary.textContent="Локального оператора не удалось определить.";
+          list.replaceChildren(info("Уведомления недоступны","Настройте ID локального оператора или подключите Discord."));return;
+        }
+        if(!initialized){
+          for(const item of result.kinds||[]){const opt=e("option","",item.title);opt.value=item.kind;kind.append(opt);}
+          initialized=true;
+        }
+        if(!result.items.length&&page>1){page--;await load();return;}
+        hasNext=result.has_next;
+        summary.textContent="Непрочитано: "+result.unread+" · Страница "+page+" · "+result.total+" записей";
+        list.replaceChildren();
+        for(const notice of result.items){
+          const row=e("div","portal-notice"+(notice.read?"":" unread"));
+          const main=e("div","portal-notice-content");
+          main.append(e("strong","",notice.title),e("p","",notice.description+" · #"+notice.object_id),
+            e("span","portal-meta",format(notice.created_at)));
+          const actions=e("div","portal-actions");
+          if(!notice.read)actions.append(button("Прочитано",async()=>{
+            try{
+              await api("/api/portal/notifications/"+notice.id+"/read",{method:"POST",body:{}});
+              await refreshNoticeBadge();if(wrap.isConnected)await load();
+            }catch(error){if(!UI.isAbort(error))window.portalToast(error.message,true);}
+          }));
+          actions.append(button("Открыть",()=>{void(notice.record_kind?
+            window.portalOpenRecord(notice.record_kind,notice.object_id):window.portalNavigate(notice.section));},"primary"));
+          row.append(main,actions);list.append(row);
+        }
+        if(!result.items.length)list.append(info("Всё спокойно","Нет уведомлений по фильтру."));
+      }catch(error){if(job.current()&&!UI.isAbort(error))summary.textContent=error.message;}
+      finally{if(job.current()){loading=false;prev.disabled=page<=1;next.disabled=!hasNext;}}
     }
-    if (!result.items.length) wrap.append(info("Всё спокойно", "Новых уведомлений нет."));
-    for (const notice of result.items) {
-      const row = e("div", "portal-notice" + (notice.read ? "" : " unread"));
-      const main = e("div", "portal-notice-content");
-      main.append(e("strong", "", notice.title),
-        e("p", "", notice.description + " · #" + notice.object_id),
-        e("span", "portal-meta", format(notice.created_at)));
-      const actions = e("div", "portal-actions");
-      if (!notice.read) actions.append(button("Прочитано", async () => {
-        try {
-          await api("/api/portal/notifications/" + notice.id + "/read", {
-            method:"POST", body:{}});
-          await refreshNoticeBadge();
-          await render("Уведомления");
-        } catch (error) {window.portalToast(error.message, true);}
-      }));
-      actions.append(button("К разделу", () => {void window.portalNavigate(notice.section);}, "primary"));
-      row.append(main, actions);wrap.append(row);
-    }
-    return wrap;
+    const reset=()=>{page=1;void load();};
+    filter.addEventListener("change",reset);kind.addEventListener("change",reset);
+    head.append(filter,kind,button("Обновить",()=>{void load();}),markAll);
+    wrap.append(head,summary,list,append(e("div","ob-pagination"),prev,next));
+    await load();return wrap;
   }
   async function refreshNoticeBadge() {
     if (document.getElementById("shell").hidden) return;
     try {
-      const result = await api("/api/portal/notifications");
+      const result = await api("/api/portal/notifications?limit=1",{background:true});
+      if(document.getElementById("shell").hidden)return;
       const badge = document.getElementById("notification-count");
       const unread = Number(result.unread || 0);
       badge.hidden = unread === 0;
@@ -447,7 +471,10 @@
         return row;
       }, query.value.trim() ? "Заявок по вашему запросу нет." : "Заявок в этой категории нет."));
     }
+    const gate=window.ObsidianUI.requestGate(), readScope=window.portalReadSignal();
     async function populate() {
+      if(readScope.aborted)return;
+      const job=gate.begin();
       const token = ++request;
       reload.disabled = true;
       select.disabled = true;
@@ -457,14 +484,14 @@
       try {
         const result = await api("/api/portal/applications?status="
           + encodeURIComponent(select.value) + "&page=" + page
-          + "&q=" + encodeURIComponent(query.value.trim()));
-        if (token !== request || !box.isConnected && token > 1) return;
+          + "&q=" + encodeURIComponent(query.value.trim()),{signal:job.signal});
+        if (!job.current() || token !== request || !box.isConnected && token > 1) return;
         rows = result.items || [];
         total = Number(result.total ?? rows.length);
         hasNext = Boolean(result.has_next);
         paint();
       } catch (error) {
-        if (token !== request) return;
+        if (!job.current() || token !== request) return;
         const failed = info("Не удалось загрузить заявки", error.message);
         failed.append(button("Повторить", () => { void populate(); }, "secondary"));
         body.replaceChildren(failed);
@@ -481,7 +508,7 @@
     select.addEventListener("change", () => { page = 1; void populate(); });
     query.addEventListener("input", () => {
       clearTimeout(searchTimer);
-      request += 1; // Ignore any in-flight response for the previous query.
+      gate.cancel(); request += 1; // Ignore any in-flight response for the previous query.
       page = 1;
       searchTimer = setTimeout(() => { void populate(); }, 320);
     });
@@ -561,10 +588,14 @@
     });
   }
   async function applicationDetails(id) {
+    if(window.portalGroup()!=="Заявки")return;
+    const signal=window.portalBeginReadScope();
+    const current=()=>!signal.aborted&&window.portalGroup()==="Заявки";
     const box = root();
     box.replaceChildren(info("Заявка #" + id, "Загружаем карточку..."));
     try {
       const data = await api("/api/portal/applications/" + id);
+      if(!current())return;
       const item = data.application;
       const wrap = e("div", "portal-stack");
       wrap.append(section("Заявка #" + id, "Информация кандидата и история изменений."));
@@ -586,7 +617,7 @@
           const answer = await api("/api/portal/applications/" + id + "/action",
             {method: "POST", body: {action, reason}});
           window.portalToast(answer.message);
-          await applicationDetails(id);
+          if(current())await applicationDetails(id);
         } catch (error) { window.portalToast(error.message, true); }
       }
       actions.append(button("Назад", () => { void render("Заявки"); }));
@@ -599,7 +630,7 @@
               const result = await api("/api/portal/applications/" + id + "/action",
                 {method: "POST", body: {action: "transfer", user_id: userId}});
               window.portalToast(result.message);
-              await applicationDetails(id);
+              if(current())await applicationDetails(id);
             } catch (error) {window.portalToast(error.message, true);}
           }
         }));
@@ -630,8 +661,9 @@
         row.append(e("p", "", event.reason));
         return row;
       }, "История пока пустая."));
-      box.replaceChildren(wrap);
+      if(current())box.replaceChildren(wrap);
     } catch (error) {
+      if(!current()||window.ObsidianUI.isAbort(error))return;
       box.replaceChildren(info("Ошибка загрузки", error.message),
                           button("К списку", () => { void render("Заявки"); }));
     }
@@ -723,7 +755,10 @@
       previous.disabled = page <= 1 || body.getAttribute("aria-busy") === "true";
       following.disabled = !hasNext || body.getAttribute("aria-busy") === "true";
     }
+    const gate=window.ObsidianUI.requestGate(), readScope=window.portalReadSignal();
     async function populate() {
+      if(readScope.aborted)return;
+      const job=gate.begin();
       const token = ++request;
       reload.disabled = true;
       body.setAttribute("aria-busy", "true");
@@ -732,14 +767,14 @@
       try {
         const data = await api("/api/portal/tickets?page=" + page
           + "&assignment=" + encodeURIComponent(activeFilter)
-          + "&q=" + encodeURIComponent(search.value.trim()));
-        if (token !== request) return;
+          + "&q=" + encodeURIComponent(search.value.trim()),{signal:job.signal});
+        if (!job.current() || token !== request) return;
         rows = data.items || [];
         total = Number(data.total ?? rows.length);
         hasNext = Boolean(data.has_next);
         paint();
       } catch (error) {
-        if (token !== request) return;
+        if (!job.current() || token !== request) return;
         const failed = info("Не удалось получить тикеты", error.message);
         failed.append(button("Повторить", () => { void populate(); }));
         body.replaceChildren(failed);
@@ -754,7 +789,7 @@
     }
     search.addEventListener("input", () => {
       clearTimeout(searchTimer);
-      request += 1; // Discard stale search results while debounce is pending.
+      gate.cancel(); request += 1; // Discard stale search results while debounce is pending.
       page = 1;
       searchTimer = setTimeout(() => { void populate(); }, 320);
     });
@@ -762,7 +797,10 @@
     return box;
   }
   async function ticketChat(id) {
+    if(window.portalGroup()!=="Тикеты")return;
     stopTicketRefresh();
+    const signal=window.portalBeginReadScope();
+    const current=()=>!signal.aborted&&window.portalGroup()==="Тикеты";
     const host = root();
     host.replaceChildren(info("Тикет #" + id, "Получаем приватную переписку напрямую из Discord..."));
     const wrap = e("div", "portal-stack");
@@ -795,11 +833,11 @@
     let refreshPending = false;
     let actionPending = false;
     async function refreshMessages() {
-      if (window.portalGroup() !== "Тикеты" || !messages.isConnected || document.hidden || refreshPending) return;
+      if (!current() || !messages.isConnected || document.hidden || refreshPending) return;
       refreshPending = true;
       try {
         const data = await api("/api/portal/tickets/" + id);
-        if (window.portalGroup() !== "Тикеты" || !messages.isConnected) return;
+        if (!current() || !messages.isConnected) return;
         const ticket = data.ticket;
         participants.replaceChildren(e("span", "portal-muted", "Дополнительные участники: "));
         for (const uid of data.participants || []) participants.append(pill(uid));
@@ -831,7 +869,7 @@
           {hour: "2-digit", minute: "2-digit"});
         syncState.classList.remove("ob-sync-error");
       } catch (error) {
-        if (!messages.isConnected || window.portalGroup() !== "Тикеты") return;
+        if (!messages.isConnected || !current() || window.ObsidianUI.isAbort(error)) return;
         syncState.textContent = "Связь с Discord прервана: " + error.message
           + ". Сообщения на экране могут быть неактуальны.";
         syncState.classList.add("ob-sync-error");
@@ -850,7 +888,7 @@
         const data = await api("/api/portal/tickets/" + id + "/action",
           {method: "POST", body: {action: kind, ...additional}});
         window.portalToast(data.message);
-        if (kind === "close") { stopTicketRefresh(); await render("Тикеты"); return true; }
+        if (kind === "close") { if(current()){stopTicketRefresh(); await render("Тикеты");} return true; }
         await refreshMessages();
         return true;
       } catch (error) { window.portalToast(error.message, true); return false; }
@@ -899,7 +937,7 @@
     });
     host.replaceChildren(wrap);
     await refreshMessages();
-    if (host.contains(wrap) && window.portalGroup() === "Тикеты") {
+    if (host.contains(wrap) && current()) {
       ticketRefresh = setInterval(() => { void refreshMessages(); }, 12000);
     }
   }
@@ -920,37 +958,47 @@
     return box;
   }
   async function members() {
-    const box = e("div", "portal-stack");
-    const form = e("form", "portal-toolbar");
-    const search = e("input", "portal-input");search.placeholder="Поиск по имени или Discord ID";
-    form.append(search, button("Найти", () => {}, "primary"));
-    const body = e("div");
-    async function query() {
-      const data = await api("/api/portal/members?q=" + encodeURIComponent(search.value));
-      body.replaceChildren(cardList(data.items, (item) => {
-        const row = e("div", "portal-list-row");
-        const avatar = e("img", "portal-person-avatar");avatar.src=item.avatar_url;avatar.alt="";
-        row.append(avatar, rowTitle(item.name, item.id), e("span", "portal-meta", "На сервере: " + format(item.joined_at)));
-        row.append(button("Модерация", () => {
-          chosenModerTarget = item.id;
-          void window.portalNavigate("Модерация");
-        }));
-        return row;
-      }, "Участники не найдены."));
-      body.prepend(e("p", "portal-muted", "В кэше: " + data.cached_members + ", участников сервера: " + (data.server_member_count || "—")));
+    const UI=window.ObsidianUI;
+    const box=e("div","portal-stack"), toolbar=e("div","ob-workspace-toolbar");
+    const search=UI.input("Поиск по имени или Discord ID","search");search.maxLength=80;
+    const size=UI.select("Участников на странице",[["25","25 записей"],["50","50 записей"],["100","100 записей"]],"50");
+    const virtual=UI.input("Виртуализация участников","checkbox");virtual.checked=true;
+    const toggle=append(e("label","ob-workspace-toggle"),virtual,e("span","","Виртуализация"));
+    const body=e("div","staff-list"), summary=e("p","portal-muted");
+    let page=1,hasNext=false,items=[],waiting=false, timer=null;
+    const gate=UI.requestGate();
+    const previous=button("← Назад",()=>{if(page>1){page--;void query(true);}});
+    const next=button("Далее →",()=>{if(hasNext){page++;void query(true);}});
+    function renderItems(reset=false){
+      UI.virtualList(body,items,item=>{
+        const entry=UI.row(item.name,"Discord ID "+item.id+" · На сервере: "+format(item.joined_at));
+        if(item.avatar_url){const avatar=e("img","portal-person-avatar");avatar.src=item.avatar_url;avatar.alt="";entry.prepend(avatar);}
+        const actions=e("div","staff-row-side");
+        actions.append(button("Карточка",()=>{void window.ObsidianWorkspace.openMember(item.id);},"primary"),
+          button("Модерация",()=>{chosenModerTarget=item.id;void window.portalNavigate("Модерация");}));
+        entry.append(actions);return entry;
+      },{enabled:virtual.checked,reset});
+      if(!items.length)body.append(info("Участники не найдены","Поиск по доступному кэшу Discord."));
     }
-    form.addEventListener("submit", (evt) => { evt.preventDefault();void query(); });
-    await query();
-    box.append(form, body);
-    return box;
-  }
-  let chosenModerTarget = "";
-  function picker(options, className = "portal-select") {
-    const select = e("select", className);
-    for (const [value, label] of options) {
-      const item = e("option", "", label);item.value = value;select.append(item);
+    function controls(){previous.disabled=waiting||page<=1;next.disabled=waiting||!hasNext;}
+    async function query(reset=false){
+      const job=gate.begin();waiting=true;controls();body.setAttribute("aria-busy","true");
+      try {
+        const data=await api("/api/portal/members?"+new URLSearchParams({q:search.value,page:String(page),limit:size.value}),{signal:job.signal});
+        if(!job.current())return;
+        items=data.items;hasNext=data.has_next;
+        summary.textContent="Страница "+page+" · Найдено "+data.total+" · В кэше "+data.cached_members+" / "+(data.server_member_count||"—");
+        renderItems(reset);
+      }catch(error){if(job.current()&&!UI.isAbort(error))summary.textContent=error.message;}
+      finally{if(job.current()){waiting=false;controls();body.removeAttribute("aria-busy");}}
     }
-    return select;
+    function reset(){page=1;void query(true);}
+    search.addEventListener("input",()=>{gate.cancel();clearTimeout(timer);timer=setTimeout(reset,250);});
+    size.addEventListener("change",reset);
+    virtual.addEventListener("change",()=>renderItems());
+    toolbar.append(search,size,button("Найти",reset),toggle);box.append(toolbar,summary,body,
+      append(e("div","ob-pagination"),previous,next));
+    await query(true);return box;
   }
   async function moderation() {
     const wrapper = e("div", "portal-stack");
@@ -1036,9 +1084,13 @@
     await update();return wrapper;
   }
   async function moderationDetail(id) {
+    if(window.portalGroup()!=="Модерация")return;
+    const signal=window.portalBeginReadScope();
+    const current=()=>!signal.aborted&&window.portalGroup()==="Модерация";
     root().replaceChildren(info("Дело #" + id, "Загружаем историю и состояние Discord..."));
     try {
       const data = await api("/api/portal/moderation/" + id);
+      if(!current())return;
       const row = data.case;
       const wrap = e("div","portal-stack");
       wrap.append(section("Дело #" + id, "Карточка модерационного решения и действия."));
@@ -1059,7 +1111,7 @@
           const result = await api("/api/portal/moderation/" + id + "/action",
             {method:"POST",body:{action,value,confirm}});
           window.portalToast(result.message);
-          await moderationDetail(id);
+          if(current())await moderationDetail(id);
         } catch(error){window.portalToast(error.message,true);}
       }
       if(row.status==="active"){
@@ -1094,8 +1146,9 @@
         entry.append(e("p","","Сотрудник: "+step.actor_id+" · "+(step.details||"Без примечаний")));
         return entry;
       },"Пока нет событий."));
-      root().replaceChildren(wrap);
+      if(current())root().replaceChildren(wrap);
     } catch(error) {
+      if(!current()||window.ObsidianUI.isAbort(error))return;
       root().replaceChildren(info("Не удалось открыть дело",error.message),
         button("Назад",()=>{void render("Модерация");}));
     }
@@ -1389,6 +1442,9 @@
     "Сотрудники":staff,"Список участников":members,"Модерация":moderation,"Аналитика":statsPage,
     "Рейтинги":rankings,"Активность":activity,"Аудит":audit};
   async function render(group) {
+    if(window.portalGroup()!==group)return;
+    window.portalBeginReadScope();
+    latestLoad++;
     if (group !== "Тикеты") stopTicketRefresh();
     if (group !== "Обзор") stopLive();
     else startLive();
@@ -1400,6 +1456,32 @@
       await load(group, window.Management.loaders[group]);
     } else if (loaders[group]) await load(group, loaders[group]);
   }
-  window.Portal={menu,roleLabels,icon,descriptions,render,stopTicketRefresh,
+  async function openRecord(kind,id) {
+    if(kind==="application")return applicationDetails(id);
+    if(kind==="moderation")return moderationDetail(id);
+    if(kind==="order"){
+      stopTicketRefresh();window.portalBeginReadScope();
+      return load("Магазин заказов",()=>window.StoreConsole.record(id));
+    }
+    if(kind==="ticket"||kind==="complaint"){
+      stopTicketRefresh();
+      const signal=window.portalBeginReadScope();
+      const host=root();host.replaceChildren(info("Тикет #"+id,"Загрузка карточки..."));
+      try{
+        const data=await api("/api/workspace/tickets/"+id);
+        if(signal.aborted||window.portalGroup()!=="Тикеты")return;
+        if(data.ticket.status==="open")return ticketChat(id);
+        const item=data.ticket;
+        const panel=window.ObsidianUI.card("Тикет #"+id+" · "+item.subject,
+          "Статус: "+window.ObsidianUI.statusLabel(item.status)+" · Участник "+item.user_id);
+        panel.append(e("p","portal-muted","Переписка закрытых обращений не хранится."),
+          button("К списку",()=>{void render("Тикеты");}));
+        host.replaceChildren(panel);
+      }catch(error){
+        if(!signal.aborted&&!window.ObsidianUI.isAbort(error))host.replaceChildren(info("Тикет недоступен",error.message));
+      }
+    }
+  }
+  window.Portal={menu,roleLabels,icon,descriptions,render,openRecord,stopTicketRefresh,
     mountOwnerOverview,stopLive,startNotices,stopNotices,refreshNoticeBadge,hasDraft};
 })();

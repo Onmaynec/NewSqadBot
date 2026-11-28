@@ -104,10 +104,13 @@
   function error(err) {window.portalToast(err.message || "Операция не выполнена", true);}
   function success(msg) {window.portalToast(msg || "Сохранено");}
   async function run(apiPath, body, message, needsConfirm) {
+    const scope=window.portalReadSignal();
+    const form=document.activeElement?.closest?.("form.manager-form");
+    const snapshot=window.ObsidianUI.snapshot(form?Array.from(form.querySelectorAll("input,textarea,select")):[]);
     if (needsConfirm && !await confirm(needsConfirm, "Действие изменит состояние бота или Discord.")) return false;
     try {
       const result = await api(apiPath, {method:"POST", body});
-      success(result.message || message);return true;
+      window.ObsidianUI.saved(snapshot);success(result.message || message);return !scope.aborted;
     } catch(err){error(err);return false;}
   }
   function refresh() {void window.portalReload();}

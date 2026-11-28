@@ -2,7 +2,9 @@
 
 const $ = (id) => document.getElementById(id);
 const ui = {csrf: "", data: null, group: "Обзор", query: "", saving: false, dirty: new Map(), toastTimer: null,
-  role: "owner", auth_method: "password"};
+  role: "owner", auth_method: "password", workspace: "all", readScope: new AbortController()};
+let navigationBusy = false;
+let discardPromise = null;
 const icons = {
   "Обзор": "◈", "Роли": "◇", "Каналы": "▤", "Участники": "♙",
   "Поддержка": "□", "Голосовые": "◉", "Прогрессия": "↗",
@@ -31,6 +33,7 @@ function element(tag, className = "", text = null) {
   return node;
 }
 function toast(message, error = false) {
+  if (message === "Запрос отменён") return;
   const box = $("toast");
   box.textContent = String(message);
   box.classList.toggle("error", error);
@@ -38,15 +41,28 @@ function toast(message, error = false) {
   if (ui.toastTimer) clearTimeout(ui.toastTimer);
   ui.toastTimer = setTimeout(() => { box.hidden = true; }, 4200);
 }
+function beginReadScope() {
+  ui.readScope.abort();
+  ui.readScope = new AbortController();
+  return ui.readScope.signal;
+}
 async function api(path, options = {}) {
   const method = options.method || "GET";
   const headers = {"Accept": "application/json"};
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
   if (method !== "GET" && ui.csrf) headers["X-CSRF-Token"] = ui.csrf;
-  // An unresponsive backend must not leave loaders running indefinitely.
-  // Mutating requests get more time and must never be retried automatically.
+  // Navigation cancels only read requests. Mutation outcomes must remain
+  // observable and are never automatically retried or cancelled on navigation.
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), method === "GET" ? 25000 : 45000);
+  let timedOut = false;
+  const signals = method === "GET" ? [options.signal, options.scope].filter(Boolean) : [];
+  const cancel = () => controller.abort();
+  for (const signal of signals) {
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort",cancel,{once:true});
+  }
+  const timeout = setTimeout(() => {timedOut = true; controller.abort();},
+    method === "GET" ? 25000 : 45000);
   try {
     const response = await fetch(path, {
       method, credentials: "same-origin", headers, signal: controller.signal,
@@ -58,6 +74,7 @@ async function api(path, options = {}) {
       if (controller.signal.aborted) throw error;
       value = {};
     }
+    if (controller.signal.aborted) throw new DOMException("Запрос отменён","AbortError");
     if (!response.ok) {
       const error = new Error(value.error || ("Ошибка сервера, код " + response.status));
       error.status = response.status;
@@ -66,6 +83,7 @@ async function api(path, options = {}) {
     return value;
   } catch (error) {
     if (controller.signal.aborted) {
+      if (!timedOut) throw new DOMException("Запрос отменён","AbortError");
       throw new Error(method === "GET"
         ? "Сервер не ответил за 25 секунд. Повторите загрузку раздела."
         : "Ответ сервера не получен. Проверьте результат операции в Discord перед повтором.");
@@ -76,6 +94,7 @@ async function api(path, options = {}) {
     throw error;
   } finally {
     clearTimeout(timeout);
+    for(const signal of signals) signal.removeEventListener("abort",cancel);
   }
 }
 function loginScreen(visible) {
@@ -87,7 +106,10 @@ function loginScreen(visible) {
   $("sidebar-access-label").textContent = "Только локальный доступ · 127.0.0.1";
   if (visible) {
     ui.data = null; ui.csrf = ""; ui.dirty.clear();
-    Portal.stopNotices();
+    beginReadScope(); Portal.stopNotices(); Portal.stopTicketRefresh();
+    window.ObsidianWorkspace?.closeMember?.();
+    $("portal-section").replaceChildren();
+    ui.group="Обзор"; ui.workspace="all";
   }
 }
 async function initialize() {
@@ -163,7 +185,7 @@ async function refresh() {
     $("connection").lastChild.textContent = ui.data.discord_ready ? " Discord подключён" : " Discord не готов";
     $("service-discord").textContent = ui.data.discord_ready ? "Доступен" : "Недоступен";
     renderNav();
-    renderPage();
+    beginReadScope(); renderPage();
     Portal.startNotices();
     if (ui.role === "owner" && (ui.group === "Обзор" || ui.group === "Диагностика"))
       await refreshDiagnostics();
@@ -175,14 +197,13 @@ async function refresh() {
 async function confirmDiscard() {
   if (ui.saving) { toast("Сохранение ещё выполняется.", true); return false; }
   const hasSettings = ui.dirty.size > 0;
-  const hasReply = Boolean(window.Portal?.hasDraft?.() || window.StaffCenter?.hasDraft?.() || window.MemberSupportVoice?.hasDraft?.() || window.StoreConsole?.hasDraft?.());
+  const hasReply = Boolean(window.Portal?.hasDraft?.() || window.StaffCenter?.hasDraft?.() || window.MemberSupportVoice?.hasDraft?.() || window.StoreConsole?.hasDraft?.() || window.ObsidianUI?.hasDraft?.());
   if (!hasSettings && !hasReply) return true;
-  return new Promise((resolve) => {
+  if (discardPromise) return discardPromise;
+  discardPromise = new Promise((resolve) => {
     const dialog = $("leave-dialog");
-    $("dialog-title").textContent = hasReply ? "Несохранённый ответ" : "Несохранённые изменения";
-    $("dialog-description").textContent = hasReply
-      ? "В переписке есть неотправленный ответ. При переходе текст будет потерян и не сохранится на сайте."
-      : "На этой странице есть изменения, которые ещё не сохранены. Если продолжить, они будут потеряны.";
+    $("dialog-title").textContent = "Несохранённые изменения";
+    $("dialog-description").textContent = "В текущем разделе есть несохранённые данные. Если продолжить, они будут потеряны.";
     const previousFocus = document.activeElement;
     const stay = $("stay-here");
     const leave = $("leave-anyway");
@@ -208,32 +229,59 @@ async function confirmDiscard() {
       leave.onclick = null;
       if (value) ui.dirty.clear();
       if (previousFocus?.isConnected) previousFocus.focus();
+      discardPromise = null;
       resolve(value);
     }
     $("stay-here").onclick = () => finish(false);
     $("leave-anyway").onclick = () => finish(true);
   });
+  return discardPromise;
 }
-async function navigate(group) {
-  if (group === ui.group) return true;
-  if (!await confirmDiscard()) return false;
-  ui.group = group;
-  ui.query = "";
-  $("search").value = "";
-  $("sidebar").classList.remove("open");
-  renderNav();
-  renderPage();
-  if (group === "Диагностика" || group === "Обзор") void refreshDiagnostics();
-  window.scrollTo({top: 0, behavior: "smooth"});
-  return true;
+function availableGroups() {
+  if (!ui.data) return [];
+  const groups=Portal.menu[ui.role] || Portal.menu.support;
+  return [...new Set(ui.role==="owner" ? [...groups,...ui.data.groups,"Диагностика"] : groups)];
 }
+const workspaceGroups = {
+  operations: new Set(["Обзор","Единая очередь","Мои задачи","Уведомления","Заявки","Тикеты",
+    "Кандидаты и адаптация","SLA поддержки","Качество поддержки","Сотрудники","Список участников",
+    "Модерация","Шаблоны ответов","История сотрудников","Аналитика команды","Аналитика","Активность"]),
+  commerce: new Set(["Обзор","Единая очередь","Магазин заказов","Магазин NS Coins","Экономика","Уведомления"]),
+  community: new Set(["Обзор","Мероприятия","Розыгрыши","Предложения","Голосовые комнаты",
+    "Голосовые 2.0","Поиск команды","Рейтинги","Список участников","Уведомления","Объявления"]),
+};
+function workspaceAllows(group) {
+  if(ui.workspace==="all")return true;
+  if(ui.workspace==="configuration")return ["Обзор","Диагностика","Центр состояния","Аудит",
+      "Панели ролей","Правила ролей","Категории тикетов",...(ui.data?.groups||[])].includes(group);
+  return Boolean(workspaceGroups[ui.workspace]?.has(group));
+}
+async function navigate(group, record = null) {
+  if (!availableGroups().includes(group) || navigationBusy) return false;
+  if (group === ui.group && !record) return true;
+  navigationBusy=true;
+  try {
+    if (!await confirmDiscard()) return false;
+    beginReadScope();
+    ui.group = group; ui.query = "";
+    if(!workspaceAllows(group))ui.workspace="all";
+    $("search").value = "";
+    $("sidebar").classList.remove("open");
+    renderNav();
+    renderPage(Boolean(record));
+    if(record) void Portal.openRecord(record.kind,record.id);
+    if (group === "Диагностика" || group === "Обзор") void refreshDiagnostics();
+    window.scrollTo({top:0,behavior:"instant"});
+    return true;
+  } finally {navigationBusy=false;}
+}
+
 function renderNav() {
   const nav = $("navigation");
   nav.replaceChildren();
   if (!ui.data) return;
-  const portalGroups = Portal.menu[ui.role] || Portal.menu.support;
-  const groups = ui.role === "owner"
-    ? [...portalGroups, ...ui.data.groups, "Диагностика"] : portalGroups;
+  const groups = availableGroups().filter(group=>workspaceAllows(group));
+  $("workspace-mode").value=ui.workspace;
   const workspace = new Set(["Обзор", "Единая очередь", "Кандидаты и адаптация", "SLA поддержки", "Мои задачи", "Уведомления", "Заявки", "Тикеты", "Шаблоны ответов"]);
   const insights = new Set(["Качество поддержки", "Аналитика", "Аналитика команды", "История сотрудников", "Рейтинги", "Активность", "Аудит"]);
   const system = new Set(["Диагностика", "Центр состояния", "Голосовые 2.0"]);
@@ -266,7 +314,7 @@ function renderNav() {
   }
 }
 
-function renderPage() {
+function renderPage(skipPortal = false) {
   if (!ui.data) return;
   const ownerOverview = ui.group === "Обзор" && ui.role === "owner";
   const isDiagnostic = ui.group === "Диагностика";
@@ -288,7 +336,8 @@ function renderPage() {
   if (isConfig) renderSettings();
   if (ownerOverview) void Portal.mountOwnerOverview();
   else Portal.stopLive();
-  if (isPortal) void Portal.render(ui.group); else Portal.stopTicketRefresh();
+  if (isPortal && !skipPortal) void Portal.render(ui.group);
+  else if (!isPortal) {Portal.stopTicketRefresh(); $("portal-section").replaceChildren();}
 }
 function labelFor(spec) {
   const map = {"role": "Роль Discord", "channel": "Канал Discord",
@@ -483,11 +532,23 @@ async function refreshDiagnostics() {
     if (ui.group === "Диагностика") toast(error.message, true);
   }
 }
-window.portalAPI = (path, options) => api(path, options);
+window.portalAPI = (path, options = {}) => api(path, {...options,
+  scope: options.background ? undefined : ui.readScope.signal});
+window.portalBeginReadScope = beginReadScope;
+window.portalReadSignal = () => ui.readScope.signal;
+window.portalConfirmDiscard = confirmDiscard;
+window.portalGroups = availableGroups;
 window.portalGroup = () => ui.group;
 window.portalRole = () => ui.role;
 window.portalData = () => ui.data;
 window.portalNavigate = (group) => navigate(group);
+const recordGroups={application:"Заявки",ticket:"Тикеты",complaint:"Тикеты",
+  moderation:"Модерация",order:"Магазин заказов"};
+window.portalOpenRecord = (kind,id) => {
+  if(kind==="member") {void window.ObsidianWorkspace.openMember(String(id));return Promise.resolve(true);}
+  const group=recordGroups[kind];
+  return group ? navigate(group,{kind,id}) : Promise.resolve(false);
+};
 window.portalFindSetting = async (group, key) => {
   // Only the owner can open settings returned in the authenticated bootstrap.
   const exists = ui.role === "owner" && ui.data?.groups.includes(group)
@@ -499,7 +560,19 @@ window.portalFindSetting = async (group, key) => {
   $("search").focus();
   return true;
 };
-window.portalReload = () => Portal.render(ui.group);
+window.portalReload = async () => {
+  if (await confirmDiscard()) {beginReadScope(); return Portal.render(ui.group);}
+};
+$("workspace-mode").addEventListener("change",async event=>{
+  const previous=ui.workspace, next=event.target.value;
+  if(!["all","operations","commerce","community","configuration"].includes(next))return;
+  ui.workspace=next;
+  // Changing the sidebar is not a navigation or destructive form reload.
+  if(!workspaceAllows(ui.group)){ui.workspace=previous;
+    if(await navigate("Обзор")) ui.workspace=next;
+  }
+  renderNav();
+});
 window.portalToast = (message, error = false) => toast(message, error);
 $("notice-button").addEventListener("click", () => {void navigate("Уведомления");});
 $("login-form").addEventListener("submit", async (event) => {
@@ -534,7 +607,7 @@ $("discard-changes").addEventListener("click", () => {
   toast("Изменения сброшены.");
 });
 window.addEventListener("beforeunload", (event) => {
-  if (ui.dirty.size || ui.saving || window.Portal?.hasDraft?.() || window.StaffCenter?.hasDraft?.() || window.MemberSupportVoice?.hasDraft?.()) {
+  if (ui.dirty.size || ui.saving || window.Portal?.hasDraft?.() || window.StaffCenter?.hasDraft?.() || window.MemberSupportVoice?.hasDraft?.() || window.StoreConsole?.hasDraft?.() || window.ObsidianUI?.hasDraft?.()) {
     event.preventDefault();
     event.returnValue = "";
   }
@@ -577,6 +650,9 @@ void initialize();
   let filtered = [];
   let selected = 0;
   let restoreFocus = null;
+  let remoteTimer = null;
+  let remoteResults = [];
+  let remoteGate = null;
 
   const normalize = (value) => String(value || "").trim().toLocaleLowerCase("ru-RU");
   const isOpen = () => !modal.hidden;
@@ -585,7 +661,9 @@ void initialize();
   function availableEntries() {
     // The existing app constructs this list using the authenticated Discord role.
     // Restricted destinations are therefore not added to the search UI.
-    const sections = Array.from(byId("navigation").querySelectorAll(".nav-item")).map((button) => ({
+    const sections = window.portalGroups ? window.portalGroups().map(label => ({
+      label,searchText:label,icon:null,kind:"section",
+    })) : Array.from(byId("navigation").querySelectorAll(".nav-item")).map((button) => ({
       label: button.querySelector(".nav-text")?.textContent?.trim() || "",
       searchText: button.querySelector(".nav-text")?.textContent?.trim() || "",
       icon: button.querySelector(".nav-svg"),
@@ -626,6 +704,7 @@ void initialize();
   function close(shouldRestoreFocus = true) {
     if (modal.hidden) return;
     modal.hidden = true;
+    clearTimeout(remoteTimer); remoteGate?.cancel(); remoteResults=[];
     document.body.classList.remove("command-is-open");
     search.value = "";
     search.removeAttribute("aria-activedescendant");
@@ -641,6 +720,8 @@ void initialize();
     close();
     if (choice.kind === "setting" && typeof window.portalFindSetting === "function") {
       void window.portalFindSetting(choice.group, choice.key);
+    } else if (choice.kind === "record") {
+      void window.portalOpenRecord(choice.recordKind,choice.id);
     } else if (typeof window.portalNavigate === "function") {
       void window.portalNavigate(choice.label);
     }
@@ -656,13 +737,13 @@ void initialize();
       const bStart = normalize(b.label).startsWith(query) ? 0 : 1;
       if (aStart !== bStart) return aStart - bStart;
       return a.kind === b.kind ? 0 : (a.kind === "section" ? -1 : 1);
-    }).slice(0, 45);
+    }).slice(0, 35).concat(query ? remoteResults : []);
     selected = 0;
     results.replaceChildren();
     if (!filtered.length) {
       const empty = document.createElement("div");
       empty.className = "command-empty";
-      empty.textContent = "Нет доступных разделов по этому запросу.";
+      empty.textContent = window.portalRole?.() === "owner" ? "Нет совпадений. Поиск по записям выполняется после ввода запроса." : "Нет доступных разделов по этому запросу.";
       results.append(empty);
       search.removeAttribute("aria-activedescendant");
       return;
@@ -684,7 +765,7 @@ void initialize();
       const label = document.createElement("span");
       label.textContent = item.label;
       option.append(label);
-      if (item.kind === "setting") {
+      if (item.kind === "setting" || item.kind === "record") {
         const hint = document.createElement("small");
         hint.className = "command-kind";
         hint.textContent = item.group;
@@ -717,7 +798,33 @@ void initialize();
 
   trigger.addEventListener("click", open);
   closeButton.addEventListener("click", () => close());
-  search.addEventListener("input", render);
+  search.addEventListener("input", () => {
+    clearTimeout(remoteTimer); remoteGate?.cancel(); remoteResults=[]; render();
+    const phrase=search.value.trim();
+    if(!window.ObsidianUI || window.portalRole?.()!=="owner" || !phrase ||
+        (phrase.length<2 && !/^\d$/.test(phrase)) || phrase.length>80)return;
+    remoteGate ||= window.ObsidianUI.requestGate();
+    remoteTimer=setTimeout(async()=>{
+      const job=remoteGate.begin();
+      try {
+        const data=await window.portalAPI("/api/workspace/search?q="+encodeURIComponent(phrase),
+          {signal:job.signal});
+        if(!job.current()||!isOpen()||search.value.trim()!==phrase)return;
+        remoteResults=[
+          ...(data.items||[]).map(item=>({kind:"record",recordKind:item.kind,id:item.id,
+            label:"#"+item.id+" · "+item.title,group:window.ObsidianUI.kindLabel(item.kind)+" · "+window.ObsidianUI.statusLabel(item.status)})),
+          ...(data.members||[]).map(item=>({kind:"record",recordKind:"member",id:item.id,
+            label:item.name,group:"Участник · "+item.id})),
+        ];
+        render();
+      } catch(error) {
+        if(!window.ObsidianUI.isAbort(error)&&job.current()&&isOpen()) {
+          const status=document.createElement("div");status.className="command-empty";
+          status.textContent="Поиск записей временно недоступен.";results.append(status);
+        }
+      }
+    },250);
+  });
   modal.addEventListener("pointerdown", (event) => {
     if (event.target === modal) close();
   });
@@ -812,7 +919,7 @@ void initialize();
   window.ObsidianDialog = {
     mount(layer, dialog, onCancel, preferred) {
       const previous = document.activeElement;
-      const heading = dialog.querySelector("h3");
+      const heading = dialog.querySelector("h2,h3");
       if (heading) {
         heading.id ||= "ob-dialog-title-" + (++dialogIndex);
         dialog.setAttribute("aria-labelledby", heading.id);

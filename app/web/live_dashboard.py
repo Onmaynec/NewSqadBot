@@ -97,9 +97,17 @@ async def quality(request: web.Request) -> web.Response:
 
 async def notices(request: web.Request) -> web.Response:
     role, member = await require_role(request)
-    if member is None:
-        return web.json_response({"unread": 0, "items": [], "requires_discord": True})
     bot = state(request).bot
+    from app.web.staff_center import local_operator_id
+    actor = local_operator_id(bot, member) if role == "owner" else (member.id if member else 0)
+    if not actor:
+        return web.json_response({"unread": 0, "items": [], "requires_discord": True})
+    from app.web.workspace import pagination
+    page, limit = pagination(request, default=50)
+    read_filter = request.query.get("read", "all")
+    kind = request.query.get("kind", "all")
+    if read_filter not in ("all", "read", "unread") or kind not in ("all", *web_notifications.KINDS):
+        raise web.HTTPBadRequest(text="Недопустимый фильтр уведомлений.")
     now = int(time.time())
     key = id(bot)
     if now - last_scan.get(key, 0) >= 30:
@@ -107,15 +115,19 @@ async def notices(request: web.Request) -> web.Response:
             if now - last_scan.get(key, 0) >= 30:
                 await web_notifications.sync_sources(bot.database, bot.config.guild_id, now=now)
                 last_scan[key] = now
-    value = await web_notifications.inbox(bot.database, bot.config.guild_id, member.id, role)
+    value = await web_notifications.inbox(bot.database, bot.config.guild_id, actor, role,
+        page=page, limit=limit, read_filter=read_filter, kind=kind)
     return web.json_response(value)
 
 
 async def notice_read(request: web.Request) -> web.Response:
     role, member = await require_role(request)
     require_csrf(request)
-    if member is None:
-        raise web.HTTPForbidden(text="Не удалось определить локального оператора Discord.")
+    bot = state(request).bot
+    from app.web.staff_center import local_operator_id
+    actor = local_operator_id(bot, member) if role == "owner" else (member.id if member else 0)
+    if not actor:
+        raise web.HTTPForbidden(text="Не удалось определить локального оператора.")
     identifier = request.match_info["id"]
     if identifier != "all":
         if not identifier.isascii() or not identifier.isdecimal() or len(identifier) > 12:
@@ -123,9 +135,8 @@ async def notice_read(request: web.Request) -> web.Response:
         notice_id = int(identifier)
     else:
         notice_id = None
-    bot = state(request).bot
     count = await web_notifications.mark_read(
-        bot.database, bot.config.guild_id, member.id, role, notice_id=notice_id)
+        bot.database, bot.config.guild_id, actor, role, notice_id=notice_id)
     if notice_id is not None and count == 0:
         raise web.HTTPNotFound(text="Уведомление не найдено или недоступно.")
     return web.json_response({"ok": True, "updated": count})

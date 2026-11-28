@@ -7,6 +7,8 @@
   <title>NewSqadBot — Консоль управления</title>
   <link rel="stylesheet" href="/static/style.css">
   <link rel="stylesheet" href="/static/staff.css">
+  <link rel="stylesheet" href="/static/workspace.css">
+  <script src="/static/workspace.js" defer></script>
   <script src="/static/portal.js" defer></script>
   <script src="/static/manage.js" defer></script>
   <script src="/static/staff.js" defer></script>
@@ -24,6 +26,11 @@
         <div class="brand-copy"><strong>NEW SQUAD</strong><small>Панель управления</small></div>
       </div>
       <div class="workspace"><span class="workspace-avatar"><img id="workspace-icon" class="guild-icon" alt="Иконка сервера" hidden><span id="workspace-initials">NS</span></span><span class="workspace-copy"><strong id="workspace-name">NewSquad</strong><small>Discord · Один сервер</small></span><span class="workspace-chevron">⌄</span></div>
+      <select id="workspace-mode" class="workspace-mode" aria-label="Рабочее пространство">
+        <option value="all">Все разделы</option><option value="operations">Обращения и команда</option>
+        <option value="commerce">Магазин и экономика</option><option value="community">Сообщество</option>
+        <option value="configuration">Конфигурация и система</option>
+      </select>
       <div class="sidebar-heading">НАВИГАЦИЯ <span>CTRL K</span></div>
       <nav class="navigation" id="navigation" aria-label="Навигация панели"></nav>
       <div class="sidebar-bottom">
@@ -36,7 +43,7 @@
       <header class="topbar">
         <button type="button" id="menu-toggle" class="menu-toggle" aria-label="Открыть меню" aria-controls="sidebar" aria-expanded="false">☰</button>
         <div class="breadcrumbs">NEW SQUAD <span>/</span> <strong id="breadcrumb">Обзор</strong></div>
-        <button type="button" id="open-command" class="quick-switch" aria-haspopup="dialog" aria-controls="command-palette"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.2 4.2"/></svg><span>Поиск по панели...</span><kbd>Ctrl K</kbd></button>
+        <button type="button" id="open-command" class="quick-switch" aria-haspopup="dialog" aria-controls="command-palette"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.2 4.2"/></svg><span>Поиск по панели и записям...</span><kbd>Ctrl K</kbd></button>
         <div class="top-actions"><button type="button" id="notice-button" class="notice-bell" aria-label="Уведомления: 0 непрочитанных" title="Центр уведомлений">
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg>
         <span class="notice-bell-count" id="notification-count" hidden>0</span></button><span class="connection" id="connection"><i></i> Проверка...</span><span class="top-divider"></span><span class="viewer-role" id="viewer-role">OWNER</span><span class="avatar" title="Локальный администратор"><img id="viewer-avatar" class="guild-icon" alt="Аватар Discord-пользователя" hidden><span id="top-guild-initials">NS</span></span></div>
@@ -92,7 +99,7 @@
           <div class="panel diagnostics-panel"><div class="diag-header"><strong>Проверки окружения</strong><button type="button" class="button secondary small" id="refresh-diagnostics">Повторить проверку</button></div><div id="diagnostics-list"></div></div>
           <div class="panel foot-panel"><div><strong>Проверка на сервере</strong><p>После изменения ролей или каналов проверь реальную работу команд и интерфейсов в Discord. Веб-диагностика не заменяет приёмочные тесты.</p></div></div>
         </section>
-        <footer class="footer"><span>© NewSquad · Панель управления</span><span>PRODUCTION / <span id="footer-version">2.3.0</span></span></footer>
+        <footer class="footer"><span>© NewSquad · Панель управления</span><span>PRODUCTION / <span id="footer-version">2.4.0</span></span></footer>
       </div>
     </main>
   </div>
@@ -142,10 +149,10 @@
       <div class="command-search-row">
         <span class="command-search-icon" aria-hidden="true">⌕</span>
         <label class="sr-only" id="command-title" for="command-input">Поиск раздела</label>
-        <input id="command-input" type="search" autocomplete="off" spellcheck="false" placeholder="Найти раздел, настройку или действие..." role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="command-results">
+        <input id="command-input" type="search" autocomplete="off" spellcheck="false" placeholder="Найти участника, заказ, заявку, раздел..." role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="command-results">
         <button type="button" id="close-command" class="command-close" aria-label="Закрыть поиск">ESC</button>
       </div>
-      <div class="command-list-label">ДОСТУПНЫЕ РАЗДЕЛЫ</div>
+      <div class="command-list-label">РАЗДЕЛЫ И ЗАПИСИ</div>
       <div id="command-results" class="command-results" role="listbox" aria-label="Найденные разделы"></div>
       <div class="command-footer"><span><kbd>↑</kbd><kbd>↓</kbd> выбор</span><span><kbd>Enter</kbd> открыть</span><span>Только доступные вашей роли разделы</span></div>
     </section>

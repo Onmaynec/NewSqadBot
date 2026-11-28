@@ -1,0 +1,60 @@
+/* Obsidian Workspace 2.0 — monochrome, no visual effects needed for hierarchy. */
+:root{--ob-bg:#000;--canvas:#000;--ob-surface:#101010;--ob-border:#292929}
+html,body,.main,.page,.shell{background:#000!important;color:#fff}
+.sidebar,.topbar{background:#080808!important;border-color:#292929}
+.workspace-mode{display:block;margin:8px 12px 6px;width:calc(100% - 24px);min-width:0;
+  background:#101010;color:#fff;border:1px solid #333;border-radius:6px;padding:10px;font:inherit;font-size:12px}
+.staff-card,.staff-row,.staff-kpi,.staff-bulk,.ob-member-dialog{background:#101010;border-color:#303030;box-shadow:none}
+.staff-card .portal-muted,.staff-row small,.staff-kpi span{color:#aaa}
+.staff-row strong,.staff-kpi strong,.staff-card h3{color:#fff}
+.ob-workspace-toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.ob-workspace-toolbar .portal-input{flex:1;min-width:180px}
+.ob-workspace-toolbar .portal-select{min-width:120px;max-width:100%}
+.ob-queue-header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.ob-view-controls{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.ob-view-controls>.portal-select{flex:1;min-width:135px}
+.ob-virtual-list{display:block!important;height:min(552px,65vh);overflow-y:auto;overscroll-behavior:contain;
+  overflow-anchor:none;scrollbar-gutter:stable;border:1px solid #292929;border-radius:8px;padding:0 6px}
+.ob-virtual-item{height:92px;padding:4px 0;overflow:hidden;box-sizing:border-box}
+.ob-virtual-item>.staff-row,.ob-virtual-item>.portal-list-row{height:84px;box-sizing:border-box;
+  overflow:hidden;margin:0;min-width:0}
+.ob-virtual-item .staff-row-text strong{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.ob-virtual-item .staff-row-text small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ob-virtual-item .staff-row-side{flex-wrap:nowrap}
+.ob-virtual-list:focus-visible,.workspace-mode:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.ob-virtual-spacer{pointer-events:none}
+.ob-member-dialog{width:min(760px,calc(100vw - 26px));max-width:760px;max-height:90vh;
+ overflow-y:auto;overscroll-behavior:contain;padding:20px}
+.ob-member-head{display:flex;align-items:center;justify-content:space-between;gap:12px;position:sticky;top:0;
+ background:#101010;z-index:1;padding-bottom:10px;margin-bottom:10px}
+.ob-member-head h3{margin:0}
+.ob-member-avatar{width:64px;height:64px;border-radius:10px;object-fit:cover}
+.ob-member-kpis{grid-template-columns:repeat(auto-fit,minmax(92px,1fr))}
+.ob-member-kpis .staff-kpi{padding:12px;min-height:70px}
+.ob-record-chip{white-space:nowrap;border:1px solid #444;padding:4px 7px;border-radius:5px;font-size:11px;color:#eee}
+.ob-inbox-count{font-variant-numeric:tabular-nums}
+.ob-workspace-toggle{display:flex;align-items:center;gap:7px;color:#bbb;font-size:12px}
+.ob-workspace-toggle input{accent-color:#fff}
+.ob-workspace-toolbar .button,.ob-view-controls .button{white-space:normal}
+.ob-queue-member{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:720px){
+ .ob-workspace-toolbar,.ob-view-controls{align-items:stretch;display:grid;grid-template-columns:1fr 1fr}
+ .ob-workspace-toolbar .portal-input,.ob-view-controls .portal-select{grid-column:1/-1;min-width:0;width:100%}
+ .ob-workspace-toolbar .portal-select,.ob-workspace-toolbar .button,.ob-view-controls .button{width:100%;min-width:0}
+ .ob-member-dialog{padding:12px;max-height:88dvh}
+ .ob-member-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .staff-row-side .button,.ob-view-controls .button{min-height:40px}
+ .ob-workspace-toolbar .portal-select{min-width:0}
+}
+@media(max-width:390px){.ob-workspace-toolbar,.ob-view-controls{grid-template-columns:1fr}}
+
+@media(max-width:700px){
+ .topbar{gap:8px}
+ .breadcrumbs{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;margin:0;white-space:nowrap}
+ .top-actions{flex:0 0 auto;gap:6px}
+ .quick-switch{margin:0;flex-shrink:0}
+}
+@media(max-width:480px){
+ .topbar .connection{font-size:0;gap:0;width:14px;justify-content:center}
+ .topbar .connection i{flex-shrink:0}
+}

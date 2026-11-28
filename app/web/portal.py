@@ -463,11 +463,13 @@ async def members_list(request: web.Request) -> web.Response:
     guild = guild_for(state(request).bot)
     if guild is None:
         raise web.HTTPServiceUnavailable()
-    phrase = request.query.get("q", "").casefold().strip()[:60]
-    matched = [member for member in guild.members if not member.bot and (
-        not phrase or phrase in member.display_name.casefold() or phrase in str(member.id))]
-    return web.json_response({"items": [user_card(m) for m in matched[:100]],
-                              "cached_members": len(guild.members),
+    from app.web.workspace import cached_members, pagination
+    phrase, _ = listing_search(request)
+    page, size = pagination(request, default=100)
+    matched, total = await cached_members(guild, phrase, page=page, size=size)
+    return web.json_response({"items": [user_card(m) for m in matched],
+                              "cached_members": len(guild.members), "total": total,
+                              "page": page, "page_size": size, "has_next": page * size < total,
                               "server_member_count": guild.member_count})
 
 

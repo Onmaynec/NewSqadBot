@@ -14,6 +14,8 @@ from app.models import (
     Application,
     CommunityEvent,
     InventoryItem,
+    StaffTask,
+    StoreOrder,
     TemporaryRole,
     Ticket,
     WebNotice,
@@ -27,6 +29,11 @@ KINDS = {
     "ticket_assigned": ("Назначен тикет", "На вас назначено обращение", "Тикеты"),
     "role_failure": ("Ошибка выдачи роли", "Проверьте неудачную операцию с ролью", "Аудит"),
     "event_upcoming": ("Скоро мероприятие", "Проверьте предстоящее мероприятие", "Мероприятия"),
+    "order_new": ("Новый заказ", "Ожидает внимания продавца", "Магазин заказов"),
+    "order_payment": ("Покупатель сообщил об оплате", "Проверьте фактическое получение средств", "Магазин заказов"),
+    "order_expired": ("Резерв заказа истёк", "Проверьте статус заказа", "Магазин заказов"),
+    "order_dispute": ("Открыт спор по заказу", "Требуется решение продавца", "Магазин заказов"),
+    "task_due": ("Срок задачи", "Задача назначена вам и скоро истекает или просрочена", "Мои задачи"),
 }
 
 
@@ -60,6 +67,25 @@ async def sync_sources(db, guild_id: int, *, now: int | None = None) -> int:
             enqueue(f"ticket_assigned:{row.id}:{row.assignee_id}", "ticket_assigned",
                     row.assignee_id, row.id, row.updated_at)
 
+        orders = (await session.scalars(select(StoreOrder).where(
+            StoreOrder.guild_id == guild_id, StoreOrder.updated_at >= start)
+            .order_by(StoreOrder.updated_at.desc(), StoreOrder.id.desc()).limit(200))).all()
+        for row in orders:
+            if row.status in ("awaiting_payment", "payment_reported", "processing") and row.created_at >= start:
+                enqueue(f"order_new:{row.id}", "order_new", None, row.id, row.created_at, "owner")
+            if row.status == "payment_reported":
+                enqueue(f"order_payment:{row.id}", "order_payment", None, row.id, row.updated_at, "owner")
+            if row.resolution == "expired":
+                enqueue(f"order_expired:{row.id}", "order_expired", None, row.id, row.updated_at, "owner")
+            if row.dispute_status == "open":
+                enqueue(f"order_dispute:{row.id}", "order_dispute", None, row.id, row.updated_at, "owner")
+        due = (await session.scalars(select(StaffTask).where(
+            StaffTask.guild_id == guild_id, StaffTask.status == "open",
+            StaffTask.due_at.is_not(None), StaffTask.due_at >= start, StaffTask.due_at <= now + 3600)
+            .order_by(StaffTask.due_at).limit(100))).all()
+        for row in due:
+            enqueue(f"task_due:{row.id}:{row.due_at}:{row.assigned_to}", "task_due",
+                    row.assigned_to, row.id, max(start, min(now, row.due_at)), "owner")
         failures = (await session.scalars(select(TemporaryRole).where(
             TemporaryRole.guild_id == guild_id, TemporaryRole.status == "failed",
             TemporaryRole.granted_at >= start).order_by(
@@ -91,6 +117,8 @@ async def sync_sources(db, guild_id: int, *, now: int | None = None) -> int:
         await session.execute(delete(WebNotice).where(
             WebNotice.guild_id == guild_id, WebNotice.created_at < start))
         for data in additions:
+            if data["created_at"] < start:
+                continue
             stmt = sqlite_insert(WebNotice).values(**data)
             await session.execute(stmt.on_conflict_do_nothing(
                 index_elements=[WebNotice.guild_id, WebNotice.dedupe_key]))
@@ -104,7 +132,8 @@ def permitted(role: str, notice: WebNotice, user_id: int) -> bool:
             and (notice.recipient_id is None or notice.recipient_id == user_id))
 
 
-async def inbox(db, guild_id: int, user_id: int, role: str):
+async def inbox(db, guild_id: int, user_id: int, role: str, *, page=1, limit=MAX_ITEMS,
+                read_filter="all", kind="all"):
     from app.web.staff_roles import RANK
 
     async with db.sessions() as session:
@@ -117,10 +146,16 @@ async def inbox(db, guild_id: int, user_id: int, role: str):
             or_(WebNotice.recipient_id.is_(None), WebNotice.recipient_id == user_id),
         )
         allowed = [key for key, rank in RANK.items() if rank <= RANK.get(role, 0)]
-        rows = (await session.execute(query.where(
-            WebNotice.minimum_role.in_(allowed))
-            .order_by(WebNotice.created_at.desc(), WebNotice.id.desc())
-            .limit(MAX_ITEMS))).all()
+        query = query.where(WebNotice.minimum_role.in_(allowed))
+        if read_filter == "unread":
+            query = query.where(WebNoticeRead.id.is_(None))
+        elif read_filter == "read":
+            query = query.where(WebNoticeRead.id.is_not(None))
+        if kind != "all":
+            query = query.where(WebNotice.kind == kind)
+        total = await session.scalar(select(func.count()).select_from(query.subquery()))
+        rows = (await session.execute(query.order_by(WebNotice.created_at.desc(), WebNotice.id.desc())
+            .offset((page - 1)*limit).limit(limit))).all()
         unread = await session.scalar(select(func.count(WebNotice.id)).outerjoin(
             WebNoticeRead, (WebNoticeRead.notice_id == WebNotice.id) &
             (WebNoticeRead.user_id == user_id)).where(
@@ -129,12 +164,18 @@ async def inbox(db, guild_id: int, user_id: int, role: str):
             or_(WebNotice.recipient_id.is_(None), WebNotice.recipient_id == user_id),
             WebNoticeRead.id.is_(None)))
     return {
-        "unread": int(unread or 0),
+        "unread": int(unread or 0), "total": int(total or 0), "page": page,
+        "page_size": limit, "has_next": page * limit < int(total or 0),
+        "kinds": [{"kind": key, "title": value[0]} for key,value in KINDS.items()
+                  if role == "owner" or key not in ("order_new","order_payment","order_expired","order_dispute","task_due")],
         "items": [
-            {"id": note.id, "kind": note.kind, "title": KINDS[note.kind][0],
-             "description": KINDS[note.kind][1],
-             "section": KINDS[note.kind][2],
+            {"id": note.id, "kind": note.kind, "title": KINDS.get(note.kind, ("Уведомление","","Обзор"))[0],
+             "description": KINDS.get(note.kind, ("Уведомление","","Обзор"))[1],
+             "section": KINDS.get(note.kind, ("Уведомление","","Обзор"))[2],
              "object_id": note.object_id, "created_at": note.created_at,
+             "record_kind": ("order" if note.kind.startswith("order_") else
+                             "ticket" if note.kind == "ticket_assigned" else
+                             "application" if note.kind == "application" else None),
              "read": read_id is not None}
             for note, read_id in rows
         ],

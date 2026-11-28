@@ -50,6 +50,10 @@ class Database:
         # выполняются при создании каждого физического соединения.
         @event.listens_for(self.engine.sync_engine, "connect")
         def configure_connection(connection, _record) -> None:
+            # SQLite's built-in lower() only folds ASCII. Use a deterministic
+            # Unicode fold for bounded, literal Russian workspace searches.
+            connection.create_function("nsq_casefold", 1, lambda value: str(value or "").casefold(),
+                                       deterministic=True)
             cursor = connection.cursor()
             try:
                 cursor.execute("PRAGMA foreign_keys = ON")
