@@ -13,6 +13,7 @@ from aiohttp import web
 
 from app.config import GUILD_ID
 from app.core.database import Database, migrate
+from app.services import store
 from app.web.auth import hash_password
 from app.web.server import create_app
 
@@ -72,6 +73,13 @@ def main():
     migrate(url)
     database = Database(url)
     app = create_app(FakeBot(database), hash_password(PASSWORD))
+
+    async def seed(_app):
+        item = await store.save_product(database, GUILD_ID, sku="qa_order", title="QA test order",
+            price_minor=2000, stock=3)
+        await store.make_order(database, GUILD_ID, 2, item.id, 9001)
+
+    app.on_startup.append(seed)
 
     async def cleanup(_app):
         await database.close()

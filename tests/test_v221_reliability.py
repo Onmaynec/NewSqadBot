@@ -267,7 +267,7 @@ async def test_upgrade_restart_backup_and_rollback_preserve_all_tables(db_path, 
         assert original == await asyncio.to_thread(table_snapshot, db_path)
     finally:
         await db.close()
-    # v2.2.1 имеет ту же схему 0018; upgrade должен быть no-op.
+    # Повторный upgrade уже актуальной схемы должен быть no-op.
     await asyncio.to_thread(migrate, url(db_path))
     await asyncio.to_thread(migrate, url(db_path))
     assert original == await asyncio.to_thread(table_snapshot, db_path)

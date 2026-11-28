@@ -30,7 +30,25 @@ def order_embed(order, *, staff: bool = False) -> discord.Embed:
     )
     embed.add_field(name="Сумма", value=records.format_money(order.price_minor, order.currency))
     embed.add_field(name="Статус", value=STATE_LABELS.get(order.status, order.status))
+    if getattr(order, "discount_minor", 0):
+        embed.add_field(name="Скидка", value=records.format_money(order.discount_minor, order.currency))
+    if getattr(order, "resolution", "") == "expired":
+        embed.add_field(name="Причина", value="Срок резерва истёк")
+    if order.status == "awaiting_payment" and getattr(order, "expires_at", None):
+        embed.add_field(name="Резерв до", value=f"<t:{order.expires_at}:R>")
+    if getattr(order, "fulfillment_hours", None):
+        embed.add_field(name="Срок выполнения", value=(f"<t:{order.paid_at + order.fulfillment_hours*3600}:R>"
+                        if order.paid_at else f"{order.fulfillment_hours} ч после проверки оплаты"))
+    if getattr(order, "dispute_status", ""):
+        embed.add_field(name="Спор", value="Открыт" if order.dispute_status == "open" else "Разрешён")
+    if getattr(order, "refunded_minor", 0):
+        embed.add_field(name="Учтён возврат", value=records.format_money(order.refunded_minor, order.currency))
+    if getattr(order, "contact_channel_id", None):
+        embed.add_field(name="Связь с продавцом", value=f"<#{order.contact_channel_id}>")
     if staff:
+        embed.add_field(name="Приоритет", value=["Обычный", "Высокий", "Срочный"][getattr(order, "priority", 0)])
+        if getattr(order, "assignee_id", None):
+            embed.add_field(name="Ответственный", value=f"<@{order.assignee_id}>")
         embed.add_field(name="Покупатель", value=f"<@{order.user_id}>", inline=False)
     embed.set_footer(text="Оплата проверяется продавцом вручную · никаких паролей и токенов")
     return embed
@@ -44,6 +62,13 @@ def product_embed(item) -> discord.Embed:
     )
     embed.add_field(name="Цена за единицу", value=records.format_money(item.price_minor, item.currency))
     embed.add_field(name="Наличие", value="Под заказ" if item.stock is None else str(item.stock))
+    if getattr(item, "subcategory", "") or getattr(item, "variant", ""):
+        embed.add_field(name="Раздел / вариант", value=" · ".join(
+            value for value in (item.subcategory, item.variant) if value))
+    if getattr(item, "fulfillment_hours", None):
+        embed.add_field(name="Срок выполнения", value=f"{item.fulfillment_hours} ч после проверки оплаты")
+    if getattr(item, "image_url", ""):
+        embed.set_image(url=item.image_url)
     embed.set_footer(text=f"Артикул: {item.sku} · Перед заказом проверьте условия")
     return embed
 
@@ -80,9 +105,9 @@ class StoreProductSelect(discord.ui.Select):
         self.cog, self.user_id = view_cog, user_id
         super().__init__(placeholder="Выберите товар", min_values=1, max_values=1,
             options=[discord.SelectOption(
-                label=entry.title[:95],
+                label=(entry.title + (" · " + entry.variant if getattr(entry, "variant", "") else ""))[:95],
                 description=(records.format_money(entry.price_minor, entry.currency)
-                             + " · " + entry.sku)[:100],
+                             + " · " + entry.sku + " · " + ("Под заказ" if entry.stock is None else f"Ост. {entry.stock}"))[:100],
                 value=str(entry.id)) for entry in entries])
 
     async def callback(self, interaction: discord.Interaction) -> None:
@@ -132,6 +157,8 @@ class StoreQuantityModal(discord.ui.Modal, title="Оформление зака�
         label="Количество (1–10)", default="1", min_length=1, max_length=2,
         placeholder="1")
 
+    coupon = discord.ui.TextInput(label="Промокод (необязательно)", required=False, max_length=32)
+
     def __init__(self, cog: Store, user_id: int, product_id: int):
         super().__init__(timeout=180)
         self.cog, self.user_id, self.product_id = cog, user_id, product_id
@@ -149,8 +176,15 @@ class StoreQuantityModal(discord.ui.Modal, title="Оформление зака�
                 item.stock is not None and item.stock < int(value)):
             await interaction.response.send_message("Товар закончился или стал недоступен.", ephemeral=True)
             return
-        total = item.price_minor * int(value)
+        try:
+            total, discount, code = await records.quote(self.cog.bot.database, interaction.guild_id,
+                                                        item, int(value), str(self.coupon.value))
+        except ValueError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
         embed = product_embed(item)
+        if discount:
+            embed.add_field(name="Скидка по промокоду", value=records.format_money(discount, item.currency))
         embed.title = "Подтверждение заказа"
         embed.add_field(name="Количество", value=value)
         embed.add_field(name="Итого", value=records.format_money(total, item.currency))
@@ -159,16 +193,18 @@ class StoreQuantityModal(discord.ui.Modal, title="Оформление зака�
             "продавцом. Не присылайте пароли, токены или данные банковских карт."), inline=False)
         await interaction.response.send_message(embed=embed, ephemeral=True,
             view=StoreCheckoutView(self.cog, self.user_id, item.id, int(value),
-                                   item.price_minor, item.currency))
+                                   item.price_minor, item.currency, promo_code=code, expected_total=total))
 
 
 class StoreCheckoutView(discord.ui.View):
     def __init__(self, cog: Store, user_id: int, product_id: int,
-                 quantity: int, expected_price: int, expected_currency: str):
+                 quantity: int, expected_price: int, expected_currency: str, *, promo_code: str = "",
+                 expected_total: int | None = None):
         super().__init__(timeout=300)
         self.cog, self.user_id, self.product_id = cog, user_id, product_id
         self.quantity, self.expected_price = quantity, expected_price
         self.expected_currency = expected_currency
+        self.promo_code, self.expected_total = promo_code, expected_total
         self._submitted = False
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -200,7 +236,8 @@ class StoreCheckoutView(discord.ui.View):
                 self.cog.bot.database, interaction.guild_id, self.user_id,
                 self.product_id, interaction.id,
                 quantity=self.quantity, expected_price=self.expected_price,
-                expected_currency=self.expected_currency)
+                expected_currency=self.expected_currency, promo_code=self.promo_code,
+                expected_total=self.expected_total)
         except ValueError as exc:
             await interaction.followup.send(str(exc), ephemeral=True)
             return

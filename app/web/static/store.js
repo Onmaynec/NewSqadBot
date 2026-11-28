@@ -1,6 +1,6 @@
 "use strict";
 
-/* v2.2 seller storefront. No third-party scripts, no HTML from product titles. */
+/* v2.3 seller storefront. No third-party scripts, no HTML from product titles. */
 (() => {
   const api = (path, opts) => window.portalAPI(path, opts);
   const el = (tag, cls = "", value) => {
@@ -93,6 +93,10 @@
     const name = input("Название товара", "", "text", 90);
     const description = textarea("Описание и условия", "", 600);
     const category = select("Категория", types, "digital");
+    const subcategory = input("Подкатегория", "", "text", 60);
+    const variant = input("Вариант / комплектация", "", "text", 60);
+    const image = input("HTTPS-ссылка на изображение", "", "url", 500);
+    const fulfillment = input("Срок выполнения (часов, необязательно)", "", "number");
     const price = input("Цена (например 399.00)", "", "text", 12);
     const currency = select("Валюта", currencies, "RUB");
     const stock = input("Остаток (-1: под заказ)", "-1", "number");
@@ -101,7 +105,7 @@
     visible.checked = true;
     const position = input("Позиция в каталоге", "0", "number");
     position.min = "-999"; position.max = "999";
-    const controls = [sku, name, description, category, price, currency, stock, position];
+    const controls = [sku, name, description, category, subcategory, variant, image, fulfillment, price, currency, stock, position];
     const save = button("Сохранить товар", async () => {
       try {
         const amount = Number(stock.value), sortOrder = Number(position.value);
@@ -115,39 +119,74 @@
           category:category.value, price_minor:priceMinor(price.value.trim()),
           currency:currency.value, stock:amount === -1 ? null : amount,
           active:visible.checked, sort_order:sortOrder,
+          subcategory:subcategory.value.trim(), variant:variant.value.trim(), image_url:image.value.trim(),
+          fulfillment_hours:fulfillment.value === "" ? null : Number(fulfillment.value),
         }});
         notify("Товар сохранён");
         saved(controls); refresh();
       } catch (err) {fail(err);}
     }, "primary");
     section.append(form(track(sku), track(name), track(description), track(category),
+      track(subcategory), track(variant), track(image), track(fulfillment),
       track(price), track(currency), track(stock), visible, track(position), save));
     const list = el("div", "staff-list");
+    const selected = new Set();
+    const catalogSearch = input("Поиск по каталогу");
+    const catalogCategory = select("Категория каталога", [["", "Все категории"], ...types], "");
+    const bulkAction = select("Массовое изменение", [["show", "Показать"], ["hide", "Скрыть"], ["category", "Категория / подкатегория"]], "show");
+    const bulkCategory = select("Новая категория", types, "digital");
+    const bulkSubcategory = input("Новая подкатегория", "", "text", 60);
+    const bulk = button("Применить к выбранным", async () => {
+      if (!selected.size) {fail(new Error("Отметьте товары.")); return;}
+      if (!await ask("Изменить выбранные товары (" + selected.size + ")?")) return;
+      try {
+        const body = {skus:[...selected], ...(bulkAction.value === "category" ?
+          {category:bulkCategory.value, subcategory:bulkSubcategory.value} : {active:bulkAction.value === "show"})};
+        await api("/api/v1/store/products/bulk", {method:"POST", body}); refresh();
+      } catch (err) {fail(err);}
+    });
+    section.append(form(catalogSearch, catalogCategory, bulkAction, bulkCategory, bulkSubcategory, bulk));
+    const productEntries = [];
     for (const item of products.items) {
       const entry = row(item.title + " · " + item.sku,
         money(item.price_minor, item.currency) + " · " + (item.active ? "На витрине" : "Скрыт") +
-        " · Остаток: " + (item.stock === null ? "Под заказ" : item.stock));
+        " · Остаток: " + (item.stock === null ? "Под заказ" : item.stock) +
+        (item.subcategory ? " · " + item.subcategory : "") + (item.variant ? " · " + item.variant : "") +
+        (item.fulfillment_hours ? " · " + item.fulfillment_hours + " ч" : ""));
+      const checkbox = input("Выбрать " + item.sku, "", "checkbox");
+      checkbox.addEventListener("change", () => checkbox.checked ? selected.add(item.sku) : selected.delete(item.sku));
+      entry.prepend(checkbox);
       entry.append(button("Редактировать", () => {
         sku.value = item.sku; name.value = item.title; description.value = item.description;
         category.value = item.category; price.value = priceText(item.price_minor);
         currency.value = item.currency; stock.value = item.stock === null ? "-1" : item.stock;
         position.value = item.sort_order; visible.checked = item.active;
+        subcategory.value = item.subcategory || ""; variant.value = item.variant || "";
+        image.value = item.image_url || ""; fulfillment.value = item.fulfillment_hours ?? "";
         name.focus();
       }));
       entry.append(button(item.active ? "Скрыть" : "Показать", async () => {
         try {
-          await api("/api/v1/store/products", {method:"POST", body: {
-            sku:item.sku, title:item.title, description:item.description,
-            category:item.category, price_minor:item.price_minor, currency:item.currency,
-            stock:item.stock, expected_stock:item.stock, active:!item.active, sort_order:item.sort_order,
+          await api("/api/v1/store/products/bulk", {method:"POST", body:{
+            skus:[item.sku], active:!item.active,
           }});
           refresh();
         } catch (err) {fail(err);}
       }));
+      productEntries.push([item, entry]);
       list.append(entry);
     }
     if (!products.items.length) list.append(el("p", "portal-muted",
       "Каталог пуст. Создайте первый товар — например подарочный Nitro или буст."));
+    const filterCatalog = () => {
+      const q = catalogSearch.value.toLocaleLowerCase();
+      for (const [item, entry] of productEntries) {
+        entry.hidden = (catalogCategory.value && item.category !== catalogCategory.value) ||
+          ![item.title,item.sku,item.subcategory,item.variant].join(" ").toLocaleLowerCase().includes(q);
+      }
+    };
+    catalogSearch.addEventListener("input", filterCatalog);
+    catalogCategory.addEventListener("change", filterCatalog);
     section.append(list);
     return section;
   }
@@ -158,27 +197,79 @@
     const filter = select("Фильтр заказов", statuses, "");
     const area = el("div", "staff-list");
     const count = el("p", "portal-muted");
+    const search = input("Номер, товар, артикул, Discord ID");
+    const prioritySort = select("Сортировка", [["0","Новые сначала"], ["1","Срочные сначала"]], "0");
+    let offset = 0, hasMore = false, requestVersion = 0;
+    const prev = button("Предыдущая страница", () => {offset = Math.max(0, offset-20); void load().catch(fail);});
+    const next = button("Следующая страница", () => {if (hasMore) {offset += 20; void load().catch(fail);}});
     async function load() {
-      const url = "/api/v1/store/orders" + (filter.value ? "?status=" + encodeURIComponent(filter.value) : "");
+      const version = ++requestVersion;
+      const url = "/api/v1/store/orders?" + new URLSearchParams({status:filter.value, q:search.value.trim(),
+        priority:prioritySort.value, offset:String(offset), limit:"20"});
       const result = await api(url);
+      if (version !== requestVersion) return;
       area.replaceChildren();
-      count.textContent = "Показано заказов: " + result.items.length;
+      hasMore = result.has_more; prev.disabled = offset === 0; next.disabled = !hasMore;
+      count.textContent = "Страница " + (Math.floor(offset/20)+1) + " · Показано заказов: " + result.items.length;
       if (!result.items.length) area.append(el("p", "portal-muted", "Заказов нет."));
       for (const item of result.items) {
         const entry = row("#" + item.id + " · " + item.product_title + " × " + item.quantity,
           money(item.price_minor, item.currency) + " · " + captions[item.status] +
-          " · Discord ID " + item.user_id);
+          " · Discord ID " + item.user_id + (item.resolution === "expired" ? " · Истёк резерв" : "") +
+          (item.priority ? " · " + ["Обычный","Высокий","Срочный"][item.priority] : "") +
+          (item.dispute_status ? " · Спор: " + (item.dispute_status === "open" ? "открыт" : "решён") : "") +
+          (item.refunded_minor ? " · Возврат " + money(item.refunded_minor,item.currency) : ""));
+        if (item.expires_at && item.status === "awaiting_payment") entry.append(
+          el("small", "portal-muted", "Резерв до " + new Date(item.expires_at*1000).toLocaleString("ru-RU")));
+        let timeline;
         const details = button("История", async () => {
+          if (timeline?.isConnected) {timeline.remove(); return;}
           try {
             const result = await api("/api/v1/store/orders/" + item.id);
-            const timeline = el("div", "staff-list");
+            timeline = el("div", "staff-list");
             for (const event of result.history) timeline.append(row(
               (captions[event.to] || event.to) + " · " + new Date(event.at * 1000).toLocaleString("ru-RU"),
               "Оператор Discord ID " + event.actor_id));
+            for (const event of (result.audit || [])) timeline.append(row(
+              event.action + " · " + new Date(event.at * 1000).toLocaleString("ru-RU"),
+              JSON.stringify(event.detail) + " · " + event.actor_id));
             entry.append(timeline);
           } catch (err) {fail(err);}
         });
         entry.append(details);
+        const manage = button("Управление", () => {
+          if (editor.isConnected) {editor.remove(); return;}
+          entry.append(editor);
+        });
+        const priority = track(select("Приоритет", [["0","Обычный"],["1","Высокий"],["2","Срочный"]], item.priority));
+        const assignee = track(input("Discord ID ответственного", item.assignee_id || "", "text", 20));
+        const note = track(textarea("Внутренняя заметка", item.seller_note || "", 1000));
+        const dispute = select("Спор", [["","Без изменений"],["open","Открыть спор"],["resolved","Разрешить спор"]], "");
+        const refund = input("Возврат (фактически выплаченная сумма)", "", "text", 12);
+        const editor = form(priority, assignee, note, dispute, refund,
+          button("Сохранить управление", async () => {
+            try {
+              const body = {priority:Number(priority.value), assignee_id:assignee.value.trim() || null,
+                seller_note:note.value};
+              if (dispute.value) body.dispute_status = dispute.value;
+              if (refund.value.trim()) {
+                body.refund_minor = priceMinor(refund.value.trim());
+                body.expected_refunded_minor = item.refunded_minor;
+                if (!await ask("Подтверждаете, что возврат уже выполнен вручную? Бот деньги не переводит.")) return;
+              }
+              await api("/api/v1/store/orders/" + item.id + "/manage", {method:"POST",body});
+              saved([priority,assignee,note]); notify("Данные заказа сохранены"); await load();
+            } catch (err) {fail(err);}
+          }, "primary"),
+          button("Приватный канал заказа", async () => {
+            try {
+              const result = await api("/api/v1/store/orders/" + item.id + "/contact", {method:"POST",body:{}});
+              notify("Discord-канал: " + result.channel_id);
+              contact.textContent = "Канал Discord: " + result.channel_id;
+            } catch (err) {fail(err);}
+          }));
+        const contact = el("small", "portal-muted", item.contact_channel_id ? "Канал Discord: " + item.contact_channel_id : "");
+        editor.append(contact); entry.append(manage);
         const commands = [
           ["confirm_payment", "Подтвердить оплату", "success"],
           ["complete", "Выполнен", "primary"],
@@ -200,9 +291,19 @@
         area.append(entry);
       }
     }
-    filter.addEventListener("change", () => {void load().catch(fail);});
+    const resetLoad = () => {offset = 0; void load().catch(fail);};
+    filter.addEventListener("change", () => {
+      exportLink.href = "/api/v1/store/orders/export" + (filter.value ? "?status=" + encodeURIComponent(filter.value) : "");
+      resetLoad();
+    });
+    prioritySort.addEventListener("change", resetLoad);
+    search.addEventListener("change", resetLoad);
     const refreshButton = button("Обновить заказы", () => {void load().catch(fail);});
-    section.append(form(filter, refreshButton), count, area);
+    const exportLink = el("a", "button secondary", "Экспорт CSV");
+    exportLink.href = "/api/v1/store/orders/export";
+    exportLink.setAttribute("download", "store-orders.csv");
+    exportLink.title = "До 10 000 последних заказов в выбранном статусе";
+    section.append(form(search, filter, prioritySort, refreshButton, exportLink), count, area, form(prev,next));
     await load();
     return section;
   }
@@ -223,10 +324,72 @@
         saved([channel,payment]); notify("Настройки магазина обновлены");
       } catch (err) {fail(err);}
     }, "primary");
-    section.append(form(channel, payment, saveButton),
+    const reserve = track(input("Срок нового резерва (минут)", settings.reservation_minutes, "number"));
+    section.append(form(channel, payment, saveButton), form(reserve, button("Сохранить срок резервов", async () => {
+      try {
+        await api("/api/v1/store/settings", {method:"POST", body:{reservation_minutes:Number(reserve.value)}});
+        saved([reserve]); notify("Срок сохранён");
+      } catch (err) {fail(err);}
+    })),
       el("p", "portal-muted", "Канал обязан быть скрыт от @everyone. "
         + "Перед публикацией убедитесь, что бот видит канал. Карточки и банковские реквизиты не сохраняются."));
     return section;
+  }
+
+  async function promoSection() {
+    const section = card("Промокоды", "Скидка фиксируется при подтверждении заказа. Применение считается при создании заказа.");
+    const code = track(input("Промокод", "", "text", 32));
+    const percent = track(input("Скидка (%)", "10", "number"));
+    const max = track(input("Лимит применений (пусто — безлимит)", "", "number"));
+    const expiry = track(input("Действует до", "", "datetime-local"));
+    const active = select("Статус промокода", [["true","Активен"],["false","Неактивен"]], "true");
+    section.append(form(code, percent, max, expiry, active, button("Сохранить промокод", async () => {
+      try {
+        await api("/api/v1/store/promos", {method:"POST",body:{code:code.value,
+          percent:Number(percent.value), max_uses:max.value ? Number(max.value) : null,
+          expires_at:expiry.value ? Math.floor(new Date(expiry.value).getTime()/1000) : null,
+          active:active.value === "true"}});
+        saved([code,percent,max,expiry]); refresh();
+      } catch (err) {fail(err);}
+    }, "primary")));
+    const {items} = await api("/api/v1/store/promos");
+    const list = el("div","staff-list");
+    for (const item of items) {
+      const entry = row(item.code + " · " + item.percent + "%", "Применений " + item.uses + " / " +
+        (item.max_uses ?? "∞") + " · " + (item.active ? "Активен" : "Неактивен"));
+      entry.append(button("Редактировать", () => {
+        code.value = item.code; percent.value = item.percent; max.value = item.max_uses ?? "";
+        const date = item.expires_at ? new Date(item.expires_at * 1000) : null;
+        expiry.value = date ? new Date(date.getTime() - date.getTimezoneOffset()*60000).toISOString().slice(0,16) : "";
+        active.value = String(item.active);
+      }));
+      list.append(entry);
+    }
+    section.append(list);
+    return section;
+  }
+
+  async function movementSection() {
+    const section = card("Движение остатков", "Журнал начинается с v2.3.0, старые операции не реконструируются.");
+    const list = el("div","staff-list");
+    const {items:products} = await api("/api/v1/store/products");
+    const product = select("Товар", [["","Все товары"], ...products.map(item => [item.id,item.sku])], "");
+    let offset = 0;
+    const prev = button("Назад", () => {offset = Math.max(0,offset-20); void load().catch(fail);});
+    const next = button("Далее", () => {offset += 20; void load().catch(fail);});
+    async function load() {
+      const result = await api("/api/v1/store/movements?" + new URLSearchParams({
+        offset:String(offset),limit:"20", ...(product.value ? {product_id:product.value} : {})}));
+      list.replaceChildren(); prev.disabled = offset === 0; next.disabled = !result.has_more;
+      const label = {create:"Создание",edit:"Изменение",reserve:"Резерв",cancelled:"Отмена",expired:"Истёк резерв"};
+      for (const item of result.items) list.append(row(
+        (products.find(p=>p.id===item.product_id)?.sku || item.product_id) + " · " + (label[item.reason] || item.reason),
+        (item.before_stock ?? "∞") + " → " + (item.after_stock ?? "∞") +
+        (item.order_id ? " · Заказ #" + item.order_id : "") + " · " + new Date(item.created_at*1000).toLocaleString("ru-RU")));
+      if (!result.items.length) list.append(el("p","portal-muted","Движений пока нет."));
+    }
+    product.addEventListener("change", () => {offset=0; void load().catch(fail);});
+    section.append(product,list,form(prev,next)); await load(); return section;
   }
 
   async function storePage() {
@@ -235,7 +398,7 @@
     const metrics = el("div", "staff-kpis");
     for (const [status, label] of [["awaiting_payment", "Ожидают оплаты"],
       ["payment_reported", "Заявили оплату"], ["processing", "В работе"],
-      ["completed", "Выполнены"]]) {
+      ["completed", "Выполнены"], ["cancelled","Отменены"]]) {
       metrics.append(add(el("div", "staff-kpi"),
         el("span", "", label.toUpperCase()), el("strong", "", analytics.counts[status] || 0)));
     }
@@ -244,7 +407,17 @@
       ([currency, minor]) => money(minor, currency)).join(" · ") || "Нет завершённых заказов";
     host.append(el("p", "portal-muted", "Сумма выполненных заказов: " + totals +
       " · Не заменяет банковскую сверку."));
-    host.append(await productSection(), await orderSection(), await settingsSection());
+    const reports = card("Аналитика", "Валюта не конвертируется. Данные основаны на ручных отметках продавца.");
+    for (const [label, values] of [["Выполнено за вычетом возвратов", analytics.completed_net_minor_by_currency],
+      ["Возвраты (все заказы)", analytics.refunded_minor_by_currency]]) reports.append(row(label,
+        Object.entries(values || {}).map(([currency,minor]) => money(minor,currency)).join(" · ") || "—"));
+    reports.append(row("Среднее время выполнения после оплаты", analytics.average_fulfillment_seconds == null ?
+      "Недостаточно данных" : Math.round(analytics.average_fulfillment_seconds/60) + " мин"),
+      row("Истекло резервов", String(analytics.expired || 0)));
+    for (const item of analytics.popular_products || []) reports.append(row(item.sku,
+      item.quantity + " шт. · " + item.orders + " выполненных заказов"));
+    host.append(reports, await productSection(), await orderSection(), await promoSection(),
+      await movementSection(), await settingsSection());
     return host;
   }
 
