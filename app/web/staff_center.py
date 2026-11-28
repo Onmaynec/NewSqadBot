@@ -27,7 +27,6 @@ from app.models import (
     StaffTask,
     StaffTemplate,
     Ticket,
-    TicketCategory,
 )
 from app.services import applications, tickets
 from app.services.diagnostics import collect
@@ -84,72 +83,8 @@ async def log_action(bot, *, actor_id: int, action: str, data: dict) -> None:
 
 
 async def inbox(request: web.Request) -> web.Response:
-    bot, member = await owner(request)
-    gid = bot.config.guild_id
-    operator_id = local_operator_id(bot, member)
-    kind = request.query.get("kind", "all")
-    assignment = request.query.get("assignment", "all")
-    if kind not in ("all", "application", "ticket", "complaint", "moderation"):
-        raise web.HTTPBadRequest(text="Недопустимый раздел очереди.")
-    if assignment not in ("all", "mine", "unassigned"):
-        raise web.HTTPBadRequest(text="Недопустимый фильтр назначения.")
-    query = request.query.get("q", "").strip().casefold()
-    if len(query) > 80:
-        raise web.HTTPBadRequest(text="Слишком длинный поиск.")
-    items = []
-    async with bot.database.sessions() as session:
-        if kind in ("all", "application"):
-            apps = (await session.scalars(select(Application).where(
-                Application.guild_id == gid, Application.status.in_(OPEN_APPLICATION))
-                .order_by(Application.created_at.desc()).limit(150))).all()
-            for app in apps:
-                items.append({
-                    "kind": "application", "id": app.id, "title": app.name,
-                    "status": app.status, "assigned_to": str(app.reviewer_id) if app.reviewer_id else None,
-                    "user_id": str(app.user_id), "created_at": app.created_at,
-                    "link": "Заявки", "details": app.username, "form_key": app.form_key,
-                })
-        if kind in ("all", "ticket", "complaint"):
-            rows = (await session.execute(select(Ticket, TicketCategory.key).join(
-                TicketCategory, TicketCategory.id == Ticket.category_id).where(
-                Ticket.guild_id == gid, Ticket.status.in_(OPEN_TICKET))
-                .order_by(Ticket.updated_at.desc()).limit(150))).all()
-            for ticket, category in rows:
-                ticket_kind = "complaint" if category == "complaint" else "ticket"
-                if kind not in ("all", ticket_kind):
-                    continue
-                items.append({
-                    "kind": ticket_kind, "id": ticket.id, "title": ticket.subject,
-                    "status": ticket.status, "assigned_to": str(ticket.assignee_id) if ticket.assignee_id else None,
-                    "user_id": str(ticket.user_id), "created_at": ticket.updated_at,
-                    "link": "Тикеты", "details": "Жалоба" if ticket_kind == "complaint" else "Поддержка",
-                    "priority": ticket.priority,
-                })
-        if kind in ("all", "moderation"):
-            cases = (await session.scalars(select(ModerationCase).where(
-                ModerationCase.guild_id == gid, ModerationCase.status.in_(("pending", "active")),
-            ).order_by(ModerationCase.created_at.desc()).limit(100))).all()
-            for case in cases:
-                items.append({
-                    "kind": "moderation", "id": case.id, "title": case.kind,
-                    "status": case.status, "assigned_to": str(case.moderator_id) if case.moderator_id else None,
-                    "user_id": str(case.user_id), "created_at": case.created_at,
-                    "link": "Модерация", "details": "Открытое дело",
-                })
-    if assignment == "mine":
-        items = [item for item in items if item["assigned_to"] == str(operator_id) and operator_id > 0]
-    elif assignment == "unassigned":
-        items = [item for item in items if item["assigned_to"] is None]
-    if query:
-        items = [item for item in items if query in
-                 (" ".join(str(item[k]) for k in ("id", "title", "user_id", "details"))).casefold()]
-    rank = {"urgent": 4, "high": 3, "normal": 2, "low": 1}
-    items.sort(key=lambda item: (rank.get(item.get("priority"), 0),
-                                 item["created_at"], item["id"]), reverse=True)
-    return web.json_response({"items": items[:200], "total": len(items),
-                              "operator_id": str(operator_id) if operator_id else None,
-                              "counts": {key: sum(row["kind"] == key for row in items)
-                                         for key in ("application", "ticket", "complaint", "moderation")}})
+    from app.web.workspace import inbox as workspace_inbox
+    return await workspace_inbox(request)
 
 
 def public_task(row: StaffTask) -> dict:

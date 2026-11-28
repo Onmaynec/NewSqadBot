@@ -12,7 +12,7 @@ const app = fs.readFileSync(pathToApp, "utf8").split("/* BEGIN CONSOLE_SHELL_JS 
 // unsaved-change navigation code in isolation, not a fake reimplementation.
 assert.match(app, /void initialize\(\);\s*$/);
 const script = app.replace(/void initialize\(\);\s*$/,
-  "window.__test = {ui, confirmDiscard, navigate};");
+  "ui.data={groups:['Роли'],settings:[]}; renderNav=()=>{}; renderPage=()=>{}; window.__test={ui,confirmDiscard,navigate};");
 
 function launch() {
   const nodes = new Map();
@@ -51,7 +51,7 @@ function launch() {
     Portal: {hasDraft: () => false},
   };
   vm.runInNewContext(script, {document, window, setTimeout: () => 1,
-    clearTimeout: () => {}, AbortController, JSON, Map, Set, URL},
+    clearTimeout: () => {}, AbortController, JSON, Map, Set, URL, Portal:{menu:{owner:["Обзор"]}}},
   {filename: "app.js", timeout: 1500});
   return {window, nodes, listeners, focus: () => focused,
     node: id => document.getElementById(id)};

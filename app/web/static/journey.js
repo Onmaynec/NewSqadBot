@@ -32,27 +32,25 @@
   const form = (...els) => add(e("div", "staff-form"), ...els);
   const toast = message => window.portalToast(message);
   const fail = error => window.portalToast(error.message || "Операция не выполнена", true);
-  const savedDraft = new WeakMap();
-  const drafts = new Set();
-  function track(node) { savedDraft.set(node, node.value); drafts.add(node); return node; }
-  const hasDraft = () => [...drafts].some(node => node.isConnected && node.value !== savedDraft.get(node));
-  function cleanDraft(nodes) { for (const node of nodes) savedDraft.set(node, node.value); }
+  const UI=window.ObsidianUI;
+  const track=UI.track, hasDraft=UI.hasDraft;
   const reload = () => window.portalReload();
 
   async function candidates() {
     const root = group();
     const forms = await api("/api/v1/membership/forms");
     const section = card("Типы заявок", "Каждый тип добавляет собственный вопрос в Discord-анкету. Базовая анкета остаётся доступной.");
-    const key = field("Ключ типа (латиница)", "", "text");
-    const name = field("Название типа");
-    const question = area("Дополнительный вопрос", "", 100);
+    const key = track(field("Ключ типа (латиница)", "", "text"));
+    const name = track(field("Название типа"));
+    const question = track(area("Дополнительный вопрос", "", 100));
     key.maxLength = 32; name.maxLength = 80;
     const save = button("Сохранить тип", async () => {
+      const snapshot=UI.snapshot([key,name,question]);
       try {
         await api("/api/v1/membership/forms", {method: "POST", body: {
           key: key.value, title: name.value, question: question.value, enabled: true,
         }});
-        toast("Тип заявки сохранён"); reload();
+        UI.saved(snapshot);toast("Тип заявки сохранён"); reload();
       } catch (err) {fail(err);}
     });
     section.append(form(key, name, question, save));
@@ -62,7 +60,7 @@
       if (item.key !== "standard") {
         record.append(button("Редактировать", () => {
           key.value = item.key; name.value = item.title; question.value = item.question;
-          question.focus();
+          UI.saved(UI.snapshot([key,name,question]));question.focus();
         }));
         record.append(button(item.enabled ? "Отключить" : "Включить", async () => {
           try {
@@ -102,14 +100,15 @@
       } catch (err) {fail(err);}
     });
     checks.append(form(applicationId, load), list);
-    const newKey = field("Ключ проверки", "", "text");
-    const newTitle = field("Название новой проверки");
+    const newKey = track(field("Ключ проверки", "", "text"));
+    const newTitle = track(field("Название новой проверки"));
     const createCheck = button("Добавить пункт", async () => {
+      const snapshot=UI.snapshot([newKey,newTitle]);
       try {
         await api("/api/v1/membership/applications/" +
           encodeURIComponent(applicationId.value) + "/checklist",
           {method: "POST", body: {key: newKey.value, title: newTitle.value, completed: false}});
-        toast("Проверка добавлена"); await load.click();
+        UI.saved(snapshot);toast("Проверка добавлена"); await load.click();
       } catch (err) {fail(err);}
     });
     checks.append(form(newKey, newTitle, createCheck));
@@ -121,13 +120,14 @@
     const tasks = track(area("Задания (по одному на строку)", cfg.tasks.join("\n"), 900));
     const channels = track(field("Discord ID каналов через запятую", cfg.channel_ids.join(",")));
     const saveOnboarding = button("Сохранить адаптацию", async () => {
+      const snapshot=UI.snapshot([rules,tasks,channels]);
       const values = channels.value.split(",").map(x => x.trim()).filter(Boolean);
       try {
         await api("/api/v1/membership/onboarding", {method: "POST", body: {config: {
           rules: rules.value, tasks: tasks.value.split("\n").map(x => x.trim()).filter(Boolean),
           channel_ids: values,
         }}});
-        cleanDraft([rules, tasks, channels]); toast("Адаптация обновлена");
+        UI.saved(snapshot); toast("Адаптация обновлена");
       } catch (err) {fail(err);}
     });
     onboarding.append(form(rules, tasks, channels, saveOnboarding));
@@ -152,17 +152,18 @@
       const first = field("Первый ответ — " + label, sla.rules[key].first_minutes, "number");
       const idle = field("Бездействие — " + label, sla.rules[key].idle_minutes, "number");
       first.min = idle.min = "5"; first.max = idle.max = "43200";
-      fields[key] = {first, idle};
+      fields[key] = {first:track(first), idle:track(idle)};
       rules.append(add(e("div", "staff-sla-rule"), e("strong", "", label), first, idle));
     }
     rules.append(button("Сохранить правила SLA", async () => {
+      const snapshot=UI.snapshot(Object.values(fields).flatMap(({first,idle})=>[first,idle]));
       const values = {};
       for (const [key, parts] of Object.entries(fields)) {
         values[key] = {first_minutes: Number(parts.first.value),
                        idle_minutes: Number(parts.idle.value)};
       }
       try { await api("/api/v1/support/sla", {method:"POST",body:{rules:values}});
-        toast("Правила SLA обновлены"); } catch(err){fail(err);}
+        UI.saved(snapshot);toast("Правила SLA обновлены"); } catch(err){fail(err);}
     }));
     const urgent = card("Срочные обращения", "Очередь упорядочена с учётом приоритета.");
     const select = e("select", "portal-select");
