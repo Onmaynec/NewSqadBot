@@ -18,3 +18,8 @@ data/
 
 # Off-volume SQLite snapshots (do not commit)
 backups/
+
+# Browser test artifacts
+node_modules/
+playwright-report/
+test-results/

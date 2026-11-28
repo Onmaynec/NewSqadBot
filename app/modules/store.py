@@ -1,6 +1,7 @@
 """NewSqadBot seller-managed store (real-currency orders, no payment execution)."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Literal
 
@@ -33,8 +34,63 @@ class Store(commands.Cog):
 
     def __init__(self, bot):
         self.bot = bot
-        self._restored = False
+        self._delivery_lock = asyncio.Lock()
+        self._delivery_worker: asyncio.Task | None = None
+        self._delivery_cursor = 0
         bot.add_view(StorePanelView(self))
+
+    async def cog_load(self) -> None:
+        cursor = 0
+        while True:
+            batch = await records.open_orders(self.bot.database, self.bot.config.guild_id,
+                                              after_id=cursor)
+            if not batch:
+                break
+            for order in batch:
+                if order.staff_message_id:
+                    self.bot.add_view(StoreStaffOrderView(self, order.id),
+                                      message_id=order.staff_message_id)
+            cursor = batch[-1].id
+        self._delivery_worker = asyncio.create_task(
+            self._delivery_loop(), name="store-card-recovery")
+
+    async def cog_unload(self) -> None:
+        await self.stop_delivery()
+
+    async def stop_delivery(self) -> None:
+        worker, self._delivery_worker = self._delivery_worker, None
+        if worker:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+
+    async def _delivery_loop(self) -> None:
+        await self.bot.wait_until_ready()
+        while True:
+            try:
+                if self.bot.is_ready():
+                    await self.recover_cards()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("Магазин: ошибка фонового восстановления карточек")
+            await asyncio.sleep(30)
+
+    async def recover_cards(self) -> None:
+        batch = await records.open_orders(self.bot.database, self.bot.config.guild_id,
+            missing_card=True, after_id=self._delivery_cursor, limit=25)
+        if not batch:
+            self._delivery_cursor = 0
+            return
+        for order in batch:
+            try:
+                await self.notify_new(order)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("Магазин: ошибка восстановления заказа #%s", order.id)
+            self._delivery_cursor = order.id
+        if len(batch) < 25:
+            self._delivery_cursor = 0
 
     def is_staff(self, interaction: discord.Interaction) -> bool:
         return (interaction.guild_id == self.bot.config.guild_id and
@@ -76,55 +132,73 @@ class Store(commands.Cog):
         return str(await self.bot.database.get_setting(
             guild_id, "store_payment_instructions", SAFE_PAYMENT_TEXT))
 
-    async def notify_new(self, order) -> None:
-        guild = self.bot.get_guild(order.guild_id)
-        if guild is None:
-            log.error("Магазин: сервер недоступен для заказа #%s", order.id)
-            return
-        channel = await self.staff_channel(guild)
-        if channel is None:
-            log.error("Магазин: приватный канал сотрудников недоступен, заказ #%s сохранён в БД", order.id)
-            return
-        view = StoreStaffOrderView(self, order.id)
-        try:
-            message = await channel.send(
-                content=f"**Новый заказ #{order.id:05d}.** Проверьте получение оплаты самостоятельно.",
-                embed=order_embed(order, staff=True), view=view,
-                allowed_mentions=discord.AllowedMentions.none())
-            await records.set_staff_message(self.bot.database, guild.id, order.id,
-                                             channel.id, message.id)
-            self.bot.add_view(view, message_id=message.id)
-        except discord.HTTPException:
-            log.exception("Магазин: уведомление заказа #%s не доставлено", order.id)
+    async def notify_new(self, order) -> bool:
+        # Checkout и фоновое восстановление используют одну блокировку.
+        # Состояние перечитывается до обращения к Discord.
+        async with self._delivery_lock:
+            current = await records.order_by_id(self.bot.database, order.guild_id, order.id)
+            if current is None or current.status not in records.OPEN_STATES:
+                return False
+            if current.staff_message_id:
+                return True
+            guild = self.bot.get_guild(current.guild_id)
+            channel = await self.staff_channel(guild) if guild else None
+            if channel is None:
+                log.warning("Магазин: карточка заказа #%s ожидает приватного канала", current.id)
+                return False
+            view = StoreStaffOrderView(self, current.id)
+            try:
+                message = await channel.send(
+                    content=f"**Заказ #{current.id:05d}.** Проверьте получение оплаты самостоятельно.",
+                    embed=order_embed(current, staff=True), view=view,
+                    nonce=str(current.interaction_id),
+                    allowed_mentions=discord.AllowedMentions.none())
+            except discord.HTTPException:
+                log.warning("Магазин: карточка заказа #%s будет доставлена повторно", current.id)
+                return False
+            if await records.set_staff_message(self.bot.database, guild.id, current.id,
+                                               channel.id, message.id):
+                self.bot.add_view(view, message_id=message.id)
+            return True
 
-    async def notify_payment_reported(self, order) -> None:
+    async def notify_payment_reported(self, order) -> bool:
         guild = self.bot.get_guild(order.guild_id)
         channel = await self.staff_channel(guild) if guild else None
         if channel is None:
             log.warning("Магазин: оплата заявлена, но канал персонала недоступен, заказ #%s", order.id)
-            return
+            return False
         try:
             await channel.send(
                 f"**Заказ #{order.id:05d}: покупатель сообщил об оплате.** "
                 "Проверьте поступление средств вручную, затем нажмите «Оплата проверена».",
                 allowed_mentions=discord.AllowedMentions.none())
+            return True
         except discord.HTTPException:
-            log.exception("Магазин: сообщение о заявленной оплате #%s не доставлено", order.id)
+            log.warning("Магазин: сообщение о заявленной оплате #%s не доставлено", order.id)
+            return False
 
     async def sync_staff(self, order) -> None:
-        if not order.staff_message_id or not order.staff_channel_id:
-            return
-        guild = self.bot.get_guild(order.guild_id)
-        channel = guild.get_channel(order.staff_channel_id) if guild else None
-        if not isinstance(channel, discord.TextChannel):
-            return
-        try:
-            message = await channel.fetch_message(order.staff_message_id)
-            view = (StoreStaffOrderView(self, order.id) if order.status in records.OPEN_STATES
-                    else None)
-            await message.edit(embed=order_embed(order, staff=True), view=view)
-        except discord.HTTPException:
-            log.warning("Магазин: карточка заказа #%s не обновилась; данные SQLite сохранены", order.id)
+        async with self._delivery_lock:
+            order = await records.order_by_id(self.bot.database, order.guild_id, order.id)
+            if order is None or not order.staff_message_id or not order.staff_channel_id:
+                return
+            guild = self.bot.get_guild(order.guild_id)
+            channel = guild.get_channel(order.staff_channel_id) if guild else None
+            if not isinstance(channel, discord.TextChannel):
+                return
+            if channel.permissions_for(guild.default_role).view_channel:
+                log.warning("Магазин: карточка #%s больше не в приватном канале", order.id)
+                return
+            try:
+                message = await channel.fetch_message(order.staff_message_id)
+                view = (StoreStaffOrderView(self, order.id) if order.status in records.OPEN_STATES
+                        else None)
+                await message.edit(embed=order_embed(order, staff=True), view=view)
+            except discord.NotFound:
+                await records.clear_staff_message(self.bot.database, order.guild_id,
+                                                  order.id, order.staff_message_id)
+            except discord.HTTPException:
+                log.warning("Магазин: карточка заказа #%s не обновилась; данные SQLite сохранены", order.id)
 
     async def notify_buyer(self, order) -> None:
         try:
@@ -156,7 +230,7 @@ class Store(commands.Cog):
             await self.notify_payment_reported(order)
         await interaction.followup.send(
             embed=order_embed(order),
-            content=("Продавец получил сообщение о заявленной оплате. "
+            content=("Информация о заявленной оплате сохранена. "
                      "Оплата ещё не подтверждена." if action == "report_payment"
                      else "Заказ отменён. Зарезервированный остаток восстановлен."),
             ephemeral=True)
@@ -190,26 +264,6 @@ class Store(commands.Cog):
                  f"· {records.format_money(order.price_minor, order.currency)} "
                  f"· {STATE_LABELS[order.status]}" for order in entries]
         await interaction.response.send_message("\n".join(lines)[:1900], ephemeral=True)
-
-    @commands.Cog.listener()
-    async def on_ready(self) -> None:
-        if self._restored:
-            return
-        self._restored = True
-        pending = await records.orders(self.bot.database, self.bot.config.guild_id, limit=200)
-        restored = 0
-        for order in pending:
-            if order.status not in records.OPEN_STATES:
-                continue
-            if not order.staff_message_id:
-                # A crash after SQLite commit but before Discord send must not
-                # lose the order: retry seller notification on the next startup.
-                await self.notify_new(order)
-                continue
-            self.bot.add_view(StoreStaffOrderView(self, order.id),
-                              message_id=order.staff_message_id)
-            restored += 1
-        log.info("Магазин: восстановлены %s панелей заказов", restored)
 
     @store.command(name="catalog", description="Посмотреть реальные товары магазина")
     async def catalog_command(self, interaction: discord.Interaction) -> None:
@@ -266,7 +320,7 @@ class Store(commands.Cog):
             item = await records.save_product(self.bot.database, interaction.guild_id,
                 sku=sku, title=title, description=description, category=category,
                 price_minor=records.parse_price(price), currency=currency,
-                stock=None if stock == -1 else stock)
+                stock=None if stock == -1 else stock, create_only=True)
         except ValueError as exc:
             await interaction.response.send_message(str(exc), ephemeral=True)
             return
@@ -284,11 +338,8 @@ class Store(commands.Cog):
             await interaction.response.send_message("Товар не найден.", ephemeral=True)
             return
         try:
-            saved = await records.save_product(self.bot.database, interaction.guild_id,
-                sku=item.sku, title=item.title, description=item.description,
-                category=item.category, price_minor=item.price_minor, currency=item.currency,
-                stock=None if quantity == -1 else quantity, active=item.active,
-                sort_order=item.sort_order)
+            saved = await records.change_product(self.bot.database, interaction.guild_id, sku,
+                                                   stock=None if quantity == -1 else quantity)
         except ValueError as exc:
             await interaction.response.send_message(str(exc), ephemeral=True)
             return
@@ -304,10 +355,12 @@ class Store(commands.Cog):
         if item is None:
             await interaction.response.send_message("Товар не найден.", ephemeral=True)
             return
-        saved = await records.save_product(self.bot.database, interaction.guild_id,
-            sku=item.sku, title=item.title, description=item.description,
-            category=item.category, price_minor=item.price_minor, currency=item.currency,
-            stock=item.stock, active=enabled, sort_order=item.sort_order)
+        try:
+            saved = await records.change_product(self.bot.database, interaction.guild_id, sku,
+                                                   active=enabled)
+        except ValueError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
         await interaction.response.send_message(
             f"**{discord.utils.escape_markdown(saved.title)}**: "
             f"{'доступен' if saved.active else 'скрыт'} в каталоге.", ephemeral=True)

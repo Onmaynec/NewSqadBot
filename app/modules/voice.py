@@ -201,6 +201,19 @@ class Voice(commands.Cog):
                 return
             log.info("Создана временная комната guild=%s channel=%s owner=%s", member.guild.id, channel.id, member.id)
 
+    async def _confirm_missing_channel(self, guild, channel_id: int) -> None:
+        # Отсутствие канала в Discord cache при reconnect не доказывает удаление.
+        fetch = getattr(guild, "fetch_channel", None)
+        if not callable(fetch) or getattr(guild, "unavailable", False):
+            return
+        try:
+            await fetch(channel_id)
+        except discord.NotFound:
+            await store.remove(self.bot.database, guild.id, channel_id)
+            log.info("Discord подтвердил удаление комнаты guild=%s channel=%s", guild.id, channel_id)
+        except discord.HTTPException:
+            log.warning("Не удалось проверить канал %s; запись комнаты сохранена", channel_id)
+
     async def _cleanup_if_empty(self, guild: discord.Guild, channel_id: int) -> None:
         lock = self._room_locks.setdefault(channel_id, asyncio.Lock())
         async with lock:
@@ -209,7 +222,7 @@ class Voice(commands.Cog):
                 return
             channel = guild.get_channel(channel_id)
             if channel is None:
-                await store.remove(self.bot.database, guild.id, channel_id)
+                await self._confirm_missing_channel(guild, channel_id)
                 return
             if not isinstance(channel, discord.VoiceChannel) or channel.members:
                 return
@@ -232,8 +245,7 @@ class Voice(commands.Cog):
         if room is None:
             return
         if channel is None:
-            await store.remove(self.bot.database, guild.id, channel_id)
-            log.warning("Удалена запись отсутствующей комнаты guild=%s channel=%s", guild.id, channel_id)
+            await self._confirm_missing_channel(guild, channel_id)
             return
         if not isinstance(channel, discord.VoiceChannel):
             log.error("Сохранённый канал комнаты имеет неверный тип guild=%s channel=%s", guild.id, channel_id)
@@ -297,7 +309,7 @@ class Voice(commands.Cog):
     async def _reconcile(self) -> None:
         async with self._reconcile_lock:
             guild = self.bot.get_guild(self.bot.config.guild_id)
-            if guild is None:
+            if guild is None or getattr(guild, "unavailable", False):
                 return
             for room in await store.all_rooms(self.bot.database, guild.id):
                 try:

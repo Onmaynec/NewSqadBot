@@ -13,6 +13,8 @@ module.exports = defineConfig({
     baseURL: "http://127.0.0.1:9876",
     browserName: "chromium",
     headless: true,
+    launchOptions: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE
+      ? {executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE} : {},
   },
   webServer: {
     command: "python -m tests.e2e_server",

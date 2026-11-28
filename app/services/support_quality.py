@@ -15,7 +15,7 @@ SURVEY_SECONDS = 7 * 86400
 
 
 async def pending(db, guild_id: int, *, requester_id: int | None = None,
-                  unsent_only: bool = False, limit: int = 1000, now: int | None = None):
+                  unsent_only: bool = False, limit: int | None = 1000, now: int | None = None):
     now = int(time.time()) if now is None else now
     async with db.sessions() as session:
         query = select(SupportSurvey).where(

@@ -242,6 +242,9 @@ class NewSqadBot(commands.Bot):
             await self.scheduler.stop()
         if self.events is not None:
             await self.events.stop()
+        store = self.get_cog("Store")
+        if store is not None:
+            await store.stop_delivery()
         if self.database is not None:
             await self.database.close()
         self._write_health(False)

@@ -284,7 +284,7 @@ async def history(db, ticket_id: int, limit: int = 25) -> list[TicketEvent]:
 
 
 async def list_tickets(db, guild_id: int, *, statuses: tuple[str, ...] = ("open", "creating", "closing"),
-                       user_id: int | None = None, limit: int = 25,
+                       user_id: int | None = None, limit: int | None = 25,
                        offset: int = 0, assignee_id: int | None = None,
                        assigned: bool | None = None) -> list[Ticket]:
     async with db.sessions() as session:

@@ -24,7 +24,7 @@ async def members(db, party_id: int) -> list[int]:
         return list(rows.all())
 
 
-async def list_active(db, guild_id: int, *, game: str | None = None, limit: int = 20) -> list[PartyListing]:
+async def list_active(db, guild_id: int, *, game: str | None = None, limit: int | None = 20) -> list[PartyListing]:
     now = int(time.time())
     async with db.sessions() as session:
         q = select(PartyListing).where(

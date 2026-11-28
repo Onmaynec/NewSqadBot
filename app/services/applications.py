@@ -88,11 +88,11 @@ async def unfinished(db, guild_id: int, limit: int = 100) -> list[Application]:
         return list(rows.all())
 
 
-async def active_reviews(db, guild_id: int) -> list[Application]:
+async def active_reviews(db, guild_id: int, *, limit: int | None = 500) -> list[Application]:
     async with db.sessions() as session:
         rows = await session.scalars(select(Application).where(
             Application.guild_id == guild_id, Application.status.in_(OPEN),
-            Application.review_message_id.is_not(None)).order_by(Application.id.desc()).limit(500))
+            Application.review_message_id.is_not(None)).order_by(Application.id.desc()).limit(limit))
         return list(rows.all())
 
 

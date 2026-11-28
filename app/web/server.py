@@ -5,11 +5,12 @@ Discord данные берутся из работающего бота; сек
 """
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -36,6 +37,7 @@ class PanelState:
     bot: object
     password_hash: str
     sessions: SessionStore
+    login_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 STATE = web.AppKey("state", PanelState)
@@ -193,16 +195,21 @@ async def login(request: web.Request) -> web.Response:
     if not local_host(request.headers.get("Host", "")):
         raise web.HTTPForbidden(text="Пароль доступен только локально.")
     peer = request.remote or "unknown"
-    if panel.sessions.limited(peer):
-        return web.json_response({"error": "Слишком много попыток. Повторите через 5 минут."}, status=429)
     payload = await json_payload(request)
     password = payload.get("password", "")
-    if not isinstance(password, str) or not verify_password(password, panel.password_hash):
-        panel.sessions.fail(peer)
-        log.warning("Отказ во входе в локальную панель (IP не регистрируется)")
-        return web.json_response({"error": "Неверный пароль."}, status=401)
-    panel.sessions.failures.pop(peer, None)
-    token, record = panel.sessions.create()
+    # Сериализация проверки сохраняет лимит попыток при параллельных запросах.
+    # PBKDF2 выполняется вне общего цикла Discord/aiohttp.
+    async with panel.login_lock:
+        if panel.sessions.limited(peer):
+            return web.json_response({"error": "Слишком много попыток. Повторите через 5 минут."}, status=429)
+        valid = isinstance(password, str) and await asyncio.to_thread(
+            verify_password, password, panel.password_hash)
+        if not valid:
+            panel.sessions.fail(peer)
+            log.warning("Отказ во входе в локальную панель (IP не регистрируется)")
+            return web.json_response({"error": "Неверный пароль."}, status=401)
+        panel.sessions.failures.pop(peer, None)
+        token, record = panel.sessions.create()
     response = web.json_response({"authenticated": True, "csrf": record.csrf})
     response.set_cookie(COOKIE, token, httponly=True, secure=False,
                         samesite="Strict", max_age=4 * 3600, path="/")

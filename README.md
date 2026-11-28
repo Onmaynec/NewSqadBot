@@ -102,6 +102,18 @@ docker compose run --rm --no-deps --entrypoint python bot -m app.ops.smoke
 
 Установка и обновление с миграцией базы: [RELEASE_2.0.0.md](docs/RELEASE_2.0.0.md).
 
+## Новое в v2.2.1 — стабильность и восстановление
+
+- Режим остатка нельзя менять при незавершённых заказах; повторный checkout и отмена не изменяют резерв дважды.
+- Веб-каталог проверяет исходный остаток перед сохранением; команда видимости товара не перезаписывает остатки.
+- Недоставленные карточки активных заказов повторно отправляются фоновым обработчиком без перезапуска бота.
+- При старте восстанавливаются постоянные кнопки по всем сохранённым активным записям.
+- Проверка пароля выполняется вне основного цикла событий; лимит попыток сохраняется.
+- Временная недоступность канала в Discord cache не удаляет запись голосовой комнаты и её ACL.
+- Схема SQLite остаётся `0018_private_store`; новая миграция не требуется.
+
+[Инструкция обновления, проверки и отката v2.2.1](docs/RELEASE_2.2.1.md). Реальная приёмка на Discord и Windows остаётся обязательной перед эксплуатацией с реальными платежами.
+
 ## Новое в v2.2.0 — личный магазин Discord
 
 Добавил независимый от NS Coins модуль **`store`** с ценами RUB/EUR/USD, остатками, товарами, оформлением заказа через Discord-кнопки и ручной проверкой оплаты. Покупатели видят только свои заказы, продавец управляет статусами из приватного канала или локальной Obsidian Console. Настройки магазина: вкладка **«Магазин заказов»**, Discord-команды `/store add`, `/store settings`, `/store payment`, `/store panel`, `/store orders` и `/store status`.
@@ -176,7 +188,7 @@ main.py
        ├── app/core/        SQLite, EventBus, Scheduler, права, диагностика
        ├── app/models/      SQLAlchemy-модели
        ├── app/services/    Операции над данными и бизнес-правила
-       ├── app/modules/     16 Discord-модулей + системные команды
+       ├── app/modules/     17 Discord-модулей + системные команды
        ├── app/panels/      Панель настроек Discord
        └── app/web/         aiohttp API, локальный пароль и Obsidian Staff Command Center
 migrations/                 Alembic-миграции
@@ -206,6 +218,7 @@ tests/                      Python- и Node-регрессии
 - [Reliability & Operations v1.9.0](docs/RELEASE_1.9.0.md)
 - [Staff Command Center v2.0.0](docs/RELEASE_2.0.0.md)
 - [Member Journey, Support & Voice Rooms v2.1.0](docs/RELEASE_2.1.0.md)
+- [Стабильность и восстановление v2.2.1](docs/RELEASE_2.2.1.md)
 - [Private Store & Orders v2.2.0](docs/RELEASE_2.2.0.md)
 - [API v1 contract](docs/api_contract_v1.json)
 - [Приёмка и релиз v1.8.1](docs/RELEASE_1.8.1.md)

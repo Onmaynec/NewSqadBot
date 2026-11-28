@@ -45,12 +45,12 @@ class Tickets(commands.Cog):
     async def cog_load(self) -> None:
         await tickets.seed_categories(self.bot.database, self.bot.config.guild_id)
         self.bot.add_view(TicketOpenView(self))
-        active = await tickets.list_tickets(self.bot.database, self.bot.config.guild_id, limit=1000)
+        active = await tickets.list_tickets(self.bot.database, self.bot.config.guild_id, limit=None)
         for ticket in active:
             if ticket.channel_id and ticket.status == "open" and ticket.control_message_id:
                 self.bot.add_view(TicketActions(self, ticket.id), message_id=ticket.control_message_id)
         await support_quality.purge(self.bot.database, self.bot.config.guild_id)
-        for survey in await support_quality.pending(self.bot.database, self.bot.config.guild_id):
+        for survey in await support_quality.pending(self.bot.database, self.bot.config.guild_id, limit=None):
             if survey.notified_at is not None:
                 self.bot.add_view(SupportSurveyView(self.bot, survey.id, survey.requester_id))
         self._survey_task = asyncio.create_task(
@@ -403,7 +403,7 @@ class Tickets(commands.Cog):
         await self._deliver_surveys()
         for ticket_id in await tickets.stale_creating(self.bot.database, self.bot.config.guild_id, int(time.time()) - 600):
             await tickets.fail_create(self.bot.database, self.bot.config.guild_id, ticket_id, "Создание прервано при перезапуске")
-        for ticket in await tickets.list_tickets(self.bot.database, self.bot.config.guild_id, limit=1000):
+        for ticket in await tickets.list_tickets(self.bot.database, self.bot.config.guild_id, limit=None):
             if ticket.status == "closing":
                 try:
                     result = await self._delete_ticket(ticket)
