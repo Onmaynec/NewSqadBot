@@ -130,7 +130,7 @@ class Suggestions(commands.Cog):
 
     async def cog_load(self) -> None:
         self.bot.add_view(CreatePanel(self))
-        for item in await store.published(self.bot.database, self.bot.config.guild_id):
+        for item in await store.published(self.bot.database, self.bot.config.guild_id, limit=None):
             self.bot.add_view(
                 SuggestionView(self, item.id, closed=item.status not in store.OPEN_STATES),
                 message_id=item.message_id,

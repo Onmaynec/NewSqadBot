@@ -13,7 +13,7 @@ from app.services import achievements, quests
 
 
 def test_catalog_and_timezone_periods():
-    assert VERSION == "2.2.0"
+    assert VERSION == "2.2.1"
     assert len(quests.CATALOG) == 8
     assert len(achievements.CATALOG) == 10
     assert len(quests.BY_CODE) == len(quests.CATALOG)

@@ -108,7 +108,9 @@
         if (!Number.isInteger(amount) || !Number.isInteger(sortOrder)) {
           throw new Error("Остаток и позиция должны быть целыми.");
         }
+        const current = products.items.find(item => item.sku === sku.value.trim());
         await api("/api/v1/store/products", {method:"POST", body: {
+          ...(current ? {expected_stock: current.stock} : {create_only: true}),
           sku:sku.value.trim(), title:name.value.trim(), description:description.value.trim(),
           category:category.value, price_minor:priceMinor(price.value.trim()),
           currency:currency.value, stock:amount === -1 ? null : amount,
@@ -137,7 +139,7 @@
           await api("/api/v1/store/products", {method:"POST", body: {
             sku:item.sku, title:item.title, description:item.description,
             category:item.category, price_minor:item.price_minor, currency:item.currency,
-            stock:item.stock, active:!item.active, sort_order:item.sort_order,
+            stock:item.stock, expected_stock:item.stock, active:!item.active, sort_order:item.sort_order,
           }});
           refresh();
         } catch (err) {fail(err);}

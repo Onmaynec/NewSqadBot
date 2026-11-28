@@ -100,7 +100,7 @@ async def list_items(db, guild_id: int, *, status: str | None = None,
         return list(rows.all())
 
 
-async def published(db, guild_id: int, *, limit: int = 5000) -> list[Suggestion]:
+async def published(db, guild_id: int, *, limit: int | None = 5000) -> list[Suggestion]:
     async with db.sessions() as session:
         rows = await session.scalars(select(Suggestion).where(
             Suggestion.guild_id == guild_id,

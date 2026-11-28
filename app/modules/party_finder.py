@@ -74,7 +74,7 @@ class PartyFinder(commands.Cog):
         self._initialized = False
 
     async def cog_load(self) -> None:
-        for row in await store.list_active(self.bot.database, self.bot.config.guild_id, limit=500):
+        for row in await store.list_active(self.bot.database, self.bot.config.guild_id, limit=None):
             if row.message_id:
                 self.bot.add_view(PartyView(self, row.id, full=row.status == "full"), message_id=row.message_id)
 
@@ -193,7 +193,7 @@ class PartyFinder(commands.Cog):
             return
         self._initialized = True
         await self.sweep()
-        rows = await store.list_active(self.bot.database, self.bot.config.guild_id, limit=500)
+        rows = await store.list_active(self.bot.database, self.bot.config.guild_id, limit=None)
         for row in rows:
             if not row.message_id:
                 try:

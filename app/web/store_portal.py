@@ -65,16 +65,26 @@ async def product_save(request: web.Request) -> web.Response:
     bot, _ = await auth(request, mutation=True)
     value = await json_payload(request)
     allowed = {"sku", "title", "description", "category", "price_minor",
-               "currency", "stock", "active", "sort_order"}
+               "currency", "stock", "active", "sort_order", "expected_stock", "create_only"}
     if set(value) - allowed:
         raise web.HTTPUnprocessableEntity(text="Некорректные поля товара.")
+    expected = value.get("expected_stock", service.UNSET)
+    if expected is not service.UNSET and expected is not None and (
+            type(expected) is not int or not 0 <= expected):
+        raise web.HTTPUnprocessableEntity(text="Некорректный ожидаемый остаток.")
+    create_only = value.get("create_only", False)
+    if type(create_only) is not bool or (create_only and expected is not service.UNSET):
+        raise web.HTTPUnprocessableEntity(text="Некорректный режим сохранения.")
     try:
         row = await service.save_product(bot.database, bot.config.guild_id,
             sku=value.get("sku"), title=value.get("title"),
             description=value.get("description", ""), category=value.get("category", "digital"),
             price_minor=value.get("price_minor"), currency=value.get("currency", "RUB"),
             stock=value.get("stock"), active=value.get("active", True),
-            sort_order=value.get("sort_order", 0))
+            sort_order=value.get("sort_order", 0), expected_stock=expected,
+            create_only=create_only)
+    except service.StockConflict as exc:
+        raise web.HTTPConflict(text=str(exc)) from exc
     except (ValueError, TypeError) as exc:
         raise web.HTTPUnprocessableEntity(text=str(exc)) from exc
     return web.json_response({"item": product_public(row)})

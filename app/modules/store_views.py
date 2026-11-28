@@ -169,6 +169,7 @@ class StoreCheckoutView(discord.ui.View):
         self.cog, self.user_id, self.product_id = cog, user_id, product_id
         self.quantity, self.expected_price = quantity, expected_price
         self.expected_currency = expected_currency
+        self._submitted = False
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.user_id:
@@ -180,6 +181,11 @@ class StoreCheckoutView(discord.ui.View):
     async def confirm(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
         if not await self.cog.customer(interaction):
             return
+        if self._submitted:
+            await interaction.response.send_message(
+                "Этот заказ уже обрабатывается. Проверьте /store my.", ephemeral=True)
+            return
+        self._submitted = True
         self.stop()
         for component in self.children:
             component.disabled = True
@@ -198,8 +204,6 @@ class StoreCheckoutView(discord.ui.View):
         except ValueError as exc:
             await interaction.followup.send(str(exc), ephemeral=True)
             return
-        if created:
-            await self.cog.notify_new(order)
         instructions = await self.cog.payment_instructions(interaction.guild_id)
         await interaction.followup.send(
             embed=order_embed(order), ephemeral=True,
@@ -207,6 +211,8 @@ class StoreCheckoutView(discord.ui.View):
                      f"{discord.utils.escape_mentions(instructions)}\n"
                      "После оплаты нажмите «Я оплатил». Это не подтверждает получение денег."),
             view=StoreBuyerOrderView(self.cog, self.user_id, order.id))
+        if created:
+            await self.cog.notify_new(order)
 
     @discord.ui.button(label="Отмена", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:

@@ -86,3 +86,27 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Chromium end-to-end tests
         run: npm run test:e2e
+
+  publish-v221:
+    # Первый выпуск: только после четырёх успешных проверок на main.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [tests, browser, docker, security]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: newsqadbot-release-v2.2.1
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Публикация v2.2.1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' app/config.py)"
+          test -n "$VERSION"
+          if [ "$VERSION" != "2.2.1" ]; then exit 0; fi
+          if gh release view v2.2.1 >/dev/null 2>&1; then exit 0; fi
+          gh release create v2.2.1 --target "$GITHUB_SHA" --title "NewSqadBot v2.2.1 — Стабильность и восстановление" --notes-file docs/RELEASE_2.2.1.md --prerelease

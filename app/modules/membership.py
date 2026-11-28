@@ -43,7 +43,7 @@ class Membership(commands.Cog):
 
     async def cog_load(self) -> None:
         self.bot.add_view(ApplyPanel(self))
-        for app in await store.active_reviews(self.bot.database, self.bot.config.guild_id):
+        for app in await store.active_reviews(self.bot.database, self.bot.config.guild_id, limit=None):
             self.bot.add_view(ReviewView(self, app.id), message_id=app.review_message_id)
 
     @commands.Cog.listener()
@@ -57,7 +57,7 @@ class Membership(commands.Cog):
                 await self.publish(app)
             except (discord.HTTPException, RuntimeError):
                 log.exception("Не удалось восстановить карточку заявки %s", app.id)
-        for app in await store.active_reviews(self.bot.database, self.bot.config.guild_id):
+        for app in await store.active_reviews(self.bot.database, self.bot.config.guild_id, limit=None):
             await self.schedule_review_reminder(app)
         for app in await store.unfinished(self.bot.database, self.bot.config.guild_id):
             if app.decision not in ("approve", "reject"):

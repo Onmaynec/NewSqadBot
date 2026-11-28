@@ -19,6 +19,13 @@ CURRENCIES = {"RUB": "₽", "EUR": "€", "USD": "$"}
 CATEGORIES = {"nitro_gift", "server_boost", "digital", "service", "other"}
 OPEN_STATES = ("awaiting_payment", "payment_reported", "processing")
 STATES = (*OPEN_STATES, "completed", "cancelled")
+UNSET = object()
+
+
+class StockConflict(ValueError):
+    """Остаток изменился после открытия карточки товара."""
+
+
 NEXT = {
     "report_payment": (("awaiting_payment",), "payment_reported"),
     "confirm_payment": (("awaiting_payment", "payment_reported"), "processing"),
@@ -74,7 +81,8 @@ async def save_product(db, guild_id: int, *, sku: str, title: str,
                        description: str = "", category: str = "digital",
                        price_minor: int, currency: str = "RUB",
                        stock: int | None = None, active: bool = True,
-                       sort_order: int = 0) -> StoreProduct:
+                       sort_order: int = 0, expected_stock=UNSET,
+                       create_only: bool = False) -> StoreProduct:
     validated = validate_product(sku=sku, title=title, description=description,
         category=category, price_minor=price_minor, currency=currency, stock=stock,
         active=active, sort_order=sort_order)
@@ -85,6 +93,8 @@ async def save_product(db, guild_id: int, *, sku: str, title: str,
         row = await session.scalar(select(StoreProduct).where(
             StoreProduct.guild_id == guild_id, StoreProduct.sku == sku))
         if row is None:
+            if expected_stock is not UNSET:
+                raise StockConflict("Товар изменился. Обновите каталог.")
             count = await session.scalar(select(func.count()).select_from(StoreProduct).where(
                 StoreProduct.guild_id == guild_id))
             if count >= 200:
@@ -93,11 +103,53 @@ async def save_product(db, guild_id: int, *, sku: str, title: str,
                                created_at=now, updated_at=now)
             session.add(row)
         else:
+            if create_only:
+                raise StockConflict("Такой артикул уже существует.")
+            await _check_stock_change(session, row, stock, expected_stock)
             for key, value in validated.items():
                 setattr(row, key, value)
             row.updated_at = now
         await session.flush()
         return row
+
+
+async def _check_stock_change(session, row, stock, expected_stock=UNSET) -> None:
+    if expected_stock is not UNSET and row.stock != expected_stock:
+        raise StockConflict("Остаток изменился. Обновите каталог перед сохранением.")
+    if (row.stock is None) != (stock is None):
+        open_count = await session.scalar(select(func.count()).select_from(StoreOrder).where(
+            StoreOrder.guild_id == row.guild_id, StoreOrder.product_id == row.id,
+            StoreOrder.status.in_(OPEN_STATES)))
+        if open_count:
+            raise StockConflict("Нельзя менять режим остатка, пока есть незавершённые заказы.")
+
+
+async def change_product(db, guild_id: int, sku: str, *, stock=UNSET, active=UNSET) -> StoreProduct:
+    """Изменение отдельного поля не перезаписывает цену или резерв из старой карточки."""
+    if stock is not UNSET and stock is not None and (
+            type(stock) is not int or not 0 <= stock <= 1_000_000):
+        raise ValueError("Остаток: от 0 до 1 000 000 либо безлимит.")
+    if active is not UNSET and type(active) is not bool:
+        raise ValueError("Некорректный статус товара.")
+    async with db.session() as session:
+        await session.execute(text("BEGIN IMMEDIATE"))
+        row = await session.scalar(select(StoreProduct).where(
+            StoreProduct.guild_id == guild_id, StoreProduct.sku == sku))
+        if row is None:
+            raise ValueError("Товар не найден.")
+        if stock is not UNSET:
+            await _check_stock_change(session, row, stock)
+            row.stock = stock
+        if active is not UNSET:
+            row.active = active
+        row.updated_at = int(time.time())
+        await session.flush()
+        return row
+
+
+def _same_checkout(order, user_id: int, product_id: int, quantity: int) -> None:
+    if (order.user_id, order.product_id, order.quantity) != (user_id, product_id, quantity):
+        raise ValueError("Повторный запрос не соответствует исходному заказу.")
 
 
 async def products(db, guild_id: int, *, public: bool = False, limit: int = 200) -> list[StoreProduct]:
@@ -148,6 +200,7 @@ async def make_order(db, guild_id: int, user_id: int, product_id: int,
             prior = await session.scalar(select(StoreOrder).where(
                 StoreOrder.guild_id == guild_id, StoreOrder.interaction_id == interaction_id))
             if prior is not None:
+                _same_checkout(prior, user_id, product_id, quantity)
                 return prior, False
             # SQLite serializes writers; the stock UPDATE is conditional in the same transaction.
             count = await session.scalar(select(func.count()).select_from(StoreOrder).where(
@@ -192,6 +245,7 @@ async def make_order(db, guild_id: int, user_id: int, product_id: int,
             previous = await session.scalar(select(StoreOrder).where(
                 StoreOrder.guild_id == guild_id, StoreOrder.interaction_id == interaction_id))
             if previous is not None:
+                _same_checkout(previous, user_id, product_id, quantity)
                 return previous, False
         raise
 
@@ -228,6 +282,7 @@ async def transition(db, guild_id: int, order_id: int, *, actor_id: int,
         if after == "cancelled":
             await session.execute(update(StoreProduct).where(
                 StoreProduct.id == row.product_id,
+                StoreProduct.guild_id == guild_id,
                 StoreProduct.stock.is_not(None),
             ).values(stock=StoreProduct.stock + row.quantity))
         session.add(StoreOrderEvent(order_id=order_id, actor_id=actor_id,
@@ -249,6 +304,17 @@ async def orders(db, guild_id: int, *, user_id: int | None = None,
             StoreOrder.id.desc()).limit(max(1, min(limit, 200))))).all())
 
 
+async def open_orders(db, guild_id: int, *, missing_card: bool = False,
+                      after_id: int = 0, limit: int = 200) -> list[StoreOrder]:
+    """Постраничное восстановление только активных заказов, включая старые."""
+    async with db.sessions() as session:
+        stmt = select(StoreOrder).where(StoreOrder.guild_id == guild_id,
+            StoreOrder.status.in_(OPEN_STATES), StoreOrder.id > after_id)
+        if missing_card:
+            stmt = stmt.where(StoreOrder.staff_message_id.is_(None))
+        return list((await session.scalars(stmt.order_by(StoreOrder.id).limit(limit))).all())
+
+
 async def events(db, guild_id: int, order_id: int) -> list[StoreOrderEvent]:
     if await order_by_id(db, guild_id, order_id) is None:
         return []
@@ -264,6 +330,15 @@ async def set_staff_message(db, guild_id: int, order_id: int,
             StoreOrder.guild_id == guild_id, StoreOrder.id == order_id,
             StoreOrder.staff_message_id.is_(None),
         ).values(staff_channel_id=channel_id, staff_message_id=message_id))
+        return result.rowcount == 1
+
+
+async def clear_staff_message(db, guild_id: int, order_id: int, message_id: int) -> bool:
+    async with db.session() as session:
+        result = await session.execute(update(StoreOrder).where(
+            StoreOrder.guild_id == guild_id, StoreOrder.id == order_id,
+            StoreOrder.staff_message_id == message_id,
+        ).values(staff_channel_id=None, staff_message_id=None))
         return result.rowcount == 1
 
 
