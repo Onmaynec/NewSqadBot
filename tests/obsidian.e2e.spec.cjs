@@ -160,3 +160,35 @@ test("real Chromium: owner can create storefront product without exposing paymen
   await notLoggedIn.dispose();
   expect(errors).toEqual([]);
 });
+
+
+test("real Chromium: Commerce 2.0 promo, order management, reservation setting and ledger", async ({page}) => {
+  const errors = [];
+  page.on("pageerror", err => errors.push(err.message));
+  await login(page);
+  await page.locator('#navigation .nav-item[aria-label="Магазин заказов"]').click();
+  const host = page.locator("#portal-section");
+  await expect(host).toContainText("Промокоды");
+  await host.getByLabel("Промокод", {exact:true}).fill("QA15");
+  await host.getByLabel("Скидка (%)").fill("15");
+  await host.getByLabel("Лимит применений (пусто — безлимит)").fill("2");
+  await host.getByRole("button", {name:"Сохранить промокод"}).click();
+  await expect(host).toContainText("QA15 · 15%");
+  await host.getByLabel("Номер, товар, артикул, Discord ID").fill("qa_order");
+  await host.getByLabel("Номер, товар, артикул, Discord ID").press("Tab");
+  const order = host.locator(".staff-row").filter({hasText:/#\d+ · QA test order/});
+  await expect(order).toHaveCount(1);
+  await order.getByRole("button", {name:"Управление", exact:true}).click();
+  await order.getByLabel("Приоритет", {exact:true}).selectOption("2");
+  await order.getByLabel("Внутренняя заметка").fill("Контроль тестового заказа");
+  await order.getByRole("button", {name:"Сохранить управление"}).click();
+  await expect(order).toContainText("Срочный");
+  await order.getByRole("button", {name:"История", exact:true}).click();
+  await expect(order).toContainText("Контроль тестового заказа");
+  await host.getByLabel("Срок нового резерва (минут)").fill("20");
+  await host.getByRole("button", {name:"Сохранить срок резервов"}).click();
+  await expect(host).toContainText("Движение остатков");
+  await expect(host).toContainText("qa_order · Резерв");
+  await expect(host.getByRole("link", {name:"Экспорт CSV"})).toHaveAttribute("href","/api/v1/store/orders/export");
+  expect(errors).toEqual([]);
+});

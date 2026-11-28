@@ -36,7 +36,7 @@ def test_0018_upgrade_keeps_old_settings(tmp_path):
         head = db.execute("SELECT version_num FROM alembic_version").fetchone()[0]
         names = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         marker = db.execute("SELECT value_json FROM guild_settings WHERE key='store_upgrade_marker'").fetchone()[0]
-    assert head == "0018_private_store"
+    assert head == "0019_commerce"
     assert marker == '"preserved"'
     assert {"store_products", "store_orders", "store_order_events", "store_panels",
             "economy_shop_items", "tickets", "membership_applications"} <= names
