@@ -84,8 +84,16 @@ jobs:
         run: python -m pip install -r requirements-dev.txt
       - name: Install browser test runner
         run: npm install --no-save
-      - name: Install Chromium
-        run: npx playwright install --with-deps chromium
+      - name: Подготовка Chromium
+        timeout-minutes: 4
+        run: |
+          # GitHub hosted Ubuntu has a preinstalled Chrome. Avoid downloading a
+          # duplicate browser or apt upgrades on an unavailable mirror.
+          if command -v google-chrome >/dev/null 2>&1 && google-chrome --version; then
+            echo "PLAYWRIGHT_CHROMIUM_EXECUTABLE=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          else
+            timeout 180s npx playwright install --with-deps chromium
+          fi
       - name: Chromium end-to-end tests
         run: npm run test:e2e
 
