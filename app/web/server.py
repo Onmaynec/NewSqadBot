@@ -156,7 +156,7 @@ async def index(request: web.Request) -> web.FileResponse:
 
 async def static_file(request: web.Request) -> web.FileResponse:
     name = request.match_info["name"]
-    if name not in ("app.js", "portal.js", "manage.js", "staff.js", "journey.js", "store.js", "workspace.js", "moderation-v2.js", "workspace.css", "style.css", "staff.css"):
+    if name not in ("app.js", "portal.js", "manage.js", "staff.js", "journey.js", "store.js", "workspace.js", "moderation-v2.js", "gaming.js", "workspace.css", "style.css", "staff.css"):
         raise web.HTTPNotFound()
     # Cached versions of Obsidian JS could still freeze the tab after a fix.
     return web.FileResponse(ROOT / name, headers={"Cache-Control": "no-store"})
@@ -506,6 +506,8 @@ def create_app(bot, password_hash: str) -> web.Application:
     register_workspace(app)
     from app.web.moderation_v2 import register as register_moderation_v2
     register_moderation_v2(app)
+    from app.web.gaming import register as register_gaming
+    register_gaming(app)
     return app
 
 

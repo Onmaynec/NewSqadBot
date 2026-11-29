@@ -22,7 +22,7 @@
             "Аналитика", "Рейтинги", "Активность", "Аудит", "Мероприятия", "Розыгрыши", "Предложения", "Голосовые комнаты", "Поиск команды"],
     owner: ["Обзор", "Единая очередь", "Кандидаты и адаптация", "SLA поддержки", "Голосовые 2.0", "Нарушения и апелляции", "Автоматизация", "Мои задачи", "История сотрудников", "Шаблоны ответов", "Центр состояния", "Аналитика команды", "Уведомления", "Заявки", "Тикеты", "Качество поддержки", "Сотрудники", "Список участников", "Модерация",
             "Аналитика", "Рейтинги", "Активность", "Аудит", "Мероприятия", "Розыгрыши",
-            "Предложения", "Голосовые комнаты", "Поиск команды",
+            "Предложения", "Голосовые комнаты", "Поиск команды", "Игровое сообщество", "Турниры",
             "Магазин NS Coins", "Магазин заказов", "Панели ролей", "Правила ролей", "Категории тикетов", "Объявления"],
   };
   const roleLabels = {owner: "OWNER", admin: "ADMIN", moder: "MODERATOR", support: "TICKET STAFF"};
@@ -1465,7 +1465,10 @@
     if (group !== "Тикеты") stopTicketRefresh();
     if (group !== "Обзор") stopLive();
     else startLive();
-    if (window.ModerationV2?.loaders[group]) {
+    if (window.Gaming?.loaders[group]) {
+      descriptions[group] = window.Gaming.descriptions[group];
+      await load(group, window.Gaming.loaders[group]);
+    } else if (window.ModerationV2?.loaders[group]) {
       descriptions[group] = window.ModerationV2.descriptions[group];
       await load(group, window.ModerationV2.loaders[group]);
     } else if (window.StaffCenter?.loaders[group]) {

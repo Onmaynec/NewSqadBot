@@ -102,6 +102,16 @@ docker compose run --rm --no-deps --entrypoint python bot -m app.ops.smoke
 
 Установка и обновление с миграцией базы: [RELEASE_2.0.0.md](docs/RELEASE_2.0.0.md).
 
+## Новое в v2.6.0 — Community & Gaming
+
+- Игровые профили с добровольной видимостью и подбором по игре, рангу, роли и активности; история игровых сессий.
+- Постоянные группы и кланы, приглашения, капитаны, тренировки, временные голосовые комнаты.
+- Календарь и повторяющиеся мероприятия, действующие механизмы посещаемости, напоминаний и наград.
+- Турниры на выбывание до 16 команд: регистрация, фиксированные составы, счёт, продвижение победителей и рейтинг.
+- Новые страницы Obsidian; миграция `0022_community_gaming` добавляет игровые таблицы и сохраняет прежние данные.
+
+[Команды, обновление, откат и приёмка v2.6.0](docs/RELEASE_2.6.0.md).
+
 ## Новое в v2.5.0 — Moderation & Automation
 
 - Карточки нарушений, связанные дела, баллы, настраиваемые уровни и шаблоны решений.
@@ -248,6 +258,7 @@ tests/                      Python- и Node-регрессии
 - [Reliability & Operations v1.9.0](docs/RELEASE_1.9.0.md)
 - [Staff Command Center v2.0.0](docs/RELEASE_2.0.0.md)
 - [Member Journey, Support & Voice Rooms v2.1.0](docs/RELEASE_2.1.0.md)
+- [Community & Gaming v2.6.0](docs/RELEASE_2.6.0.md)
 - [Moderation & Automation v2.5.0](docs/RELEASE_2.5.0.md)
 - [Obsidian Workspace 2.0 v2.4.0](docs/RELEASE_2.4.0.md)
 - [Commerce & Orders 2.0 v2.3.0](docs/RELEASE_2.3.0.md)

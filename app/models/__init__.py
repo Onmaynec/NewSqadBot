@@ -4,6 +4,18 @@ from app.models.core import AuditEntry, EventReceipt, GuildSetting, OutboxEvent,
 from app.models.economy import CurrencyEntry, InventoryItem, ShopItem, Wallet
 from app.models.engagement import AchievementUnlock, QuestClaim
 from app.models.events import CommunityEvent, EventReminder, EventSignup, Giveaway, GiveawayDraw, GiveawayEntry
+from app.models.gaming import (
+    EventOccurrence,
+    EventSeries,
+    GameProfile,
+    GamingGroup,
+    GamingMembership,
+    GamingPartyVisit,
+    GamingSession,
+    Tournament,
+    TournamentEntry,
+    TournamentMatch,
+)
 from app.models.live_ops import SupportSurvey, WebNotice, WebNoticeRead
 from app.models.member_journey import ApplicationChecklistItem, ApplicationFormType, VoiceOwnerPreference, VoiceUsageDay
 from app.models.membership import Application, ApplicationEvent
@@ -41,6 +53,8 @@ from app.models.tickets import Ticket, TicketCategory, TicketEvent, TicketPanel,
 from app.models.voice import VoiceRoom, VoiceRoomAccess
 
 __all__ = (
+    "EventOccurrence", "EventSeries", "GameProfile", "GamingGroup", "GamingMembership", "GamingPartyVisit", "GamingSession",
+    "Tournament", "TournamentEntry", "TournamentMatch",
     "StaffTask", "StaffTemplate", "StaffOperation", "WorkspaceView",
     "StoreProduct", "StoreOrder", "StoreOrderEvent", "StorePanel", "StorePromo", "StoreStockMovement", "StoreOrderAudit",
     "Base", "Announcement", "AnnouncementTemplate", "AuditEntry", "EventReceipt", "GuildSetting", "OutboxEvent", "ScheduledJob",

@@ -4,9 +4,10 @@ from __future__ import annotations
 import time
 
 from sqlalchemy import case, select, update
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import IntegrityError
 
-from app.models import PartyListing, PartyMember
+from app.models import GamingPartyVisit, GamingSession, PartyListing, PartyMember
 
 ACTIVE = ("open", "full")
 
@@ -37,7 +38,7 @@ async def list_active(db, guild_id: int, *, game: str | None = None, limit: int 
 
 async def create(db, *, guild_id: int, owner_id: int, game: str, description: str,
                  capacity: int, expires_at: int, starts_at: int | None = None,
-                 channel_id: int | None = None, voice_requested: bool = False) -> PartyListing:
+                 channel_id: int | None = None, voice_requested: bool = False, group_id: int | None = None) -> PartyListing:
     now = int(time.time())
     game, description = game.strip(), description.strip()
     if not 2 <= capacity <= 25 or not 1 <= len(game) <= 80 or not 1 <= len(description) <= 500:
@@ -49,13 +50,25 @@ async def create(db, *, guild_id: int, owner_id: int, game: str, description: st
     await expire_due(db, guild_id, now=now)
     try:
         async with db.session() as session:
+            if group_id is not None:
+                from app.services.gaming import captain, group_in
+                from app.services.moderation_v2 import locked
+
+                await locked(session)
+                group = await group_in(session, guild_id, group_id)
+                captain(group, owner_id)
+                if group.game_key != game.casefold():
+                    raise ValueError("Игра должна совпадать с игрой состава.")
             row = PartyListing(guild_id=guild_id, owner_id=owner_id, game=game, description=description,
                 capacity=capacity, member_count=1, status="open", starts_at=starts_at, expires_at=expires_at,
                 channel_id=channel_id, voice_requested=voice_requested, created_at=now, updated_at=now)
             session.add(row)
             await session.flush()
             session.add(PartyMember(party_id=row.id, user_id=owner_id, joined_at=now))
+            session.add(GamingPartyVisit(party_id=row.id, user_id=owner_id, joined_at=now))
             party_id = row.id
+            if group_id is not None:
+                session.add(GamingSession(group_id=group_id, kind="play", party_id=row.id, created_at=now))
     except IntegrityError as exc:
         raise ValueError("У вас уже есть активное объявление. Закройте его перед созданием нового.") from exc
     return await get(db, guild_id, party_id)
@@ -84,6 +97,9 @@ async def join(db, guild_id: int, party_id: int, user_id: int) -> PartyListing:
             # Уникальный ключ защищает от двойного нажатия; rollback
             # откатывает и счётчик, если пользователь уже состоит в группе.
             session.add(PartyMember(party_id=party_id, user_id=user_id, joined_at=now))
+            await session.execute(insert(GamingPartyVisit).values(
+                party_id=party_id, user_id=user_id, joined_at=now).on_conflict_do_nothing(
+                    index_elements=["party_id", "user_id"]))
     except IntegrityError as exc:
         raise ValueError("Вы уже состоите в группе.") from exc
     return await get(db, guild_id, party_id)

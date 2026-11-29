@@ -15,6 +15,9 @@ from app.models import (
     EventReminder,
     EventSignup,
     ExperienceAward,
+    GamingGroup,
+    GamingMembership,
+    GamingSession,
     Giveaway,
     GiveawayDraw,
     GiveawayEntry,
@@ -60,7 +63,12 @@ def reminder_offsets(raw: str) -> tuple[int, ...]:
     return tuple(sorted(values, reverse=True))
 
 
-async def create_event(db, *, guild_id: int, creator_id: int, host_id: int, channel_id: int,
+async def create_event(db, **kwargs) -> CommunityEvent:
+    async with db.session() as session:
+        return await insert_event(session, **kwargs)
+
+
+async def insert_event(session, *, guild_id: int, creator_id: int, host_id: int, channel_id: int,
                        title: str, description: str, timezone_name: str, starts_at: int,
                        duration_minutes: int = 120, registration_closes_minutes: int = 0,
                        capacity: int = 0, waitlist_enabled: bool = True, reminders: str = "60,15",
@@ -82,22 +90,19 @@ async def create_event(db, *, guild_id: int, creator_id: int, host_id: int, chan
     if not 0 <= reward_xp <= 1000 or not 0 <= reward_coins <= 1000:
         raise ValueError("Награды: 0–1000 XP или NS Coins.")
     offsets = reminder_offsets(reminders)
-    async with db.session() as session:
-        row = CommunityEvent(guild_id=guild_id, creator_id=creator_id, host_id=host_id,
-            channel_id=channel_id, title=title, description=description, timezone=timezone_name,
-            starts_at=starts_at, ends_at=starts_at + duration_minutes * 60,
-            registration_ends_at=starts_at - registration_closes_minutes * 60,
-            capacity=capacity, waitlist_enabled=bool(waitlist_enabled), confirmed_count=0,
-            waitlist_count=0, reminders=",".join(map(str, offsets)),
-            reward_xp=reward_xp, reward_coins=reward_coins, status="scheduled",
-            created_at=now, updated_at=now)
-        session.add(row)
-        await session.flush()
-        event_id = row.id
-        for minutes in offsets:
-            session.add(EventReminder(event_id=event_id, minutes_before=minutes))
-    return await get_event(db, guild_id, event_id)
-
+    row = CommunityEvent(guild_id=guild_id, creator_id=creator_id, host_id=host_id,
+        channel_id=channel_id, title=title, description=description, timezone=timezone_name,
+        starts_at=starts_at, ends_at=starts_at + duration_minutes * 60,
+        registration_ends_at=starts_at - registration_closes_minutes * 60,
+        capacity=capacity, waitlist_enabled=bool(waitlist_enabled), confirmed_count=0,
+        waitlist_count=0, reminders=",".join(map(str, offsets)),
+        reward_xp=reward_xp, reward_coins=reward_coins, status="scheduled",
+        created_at=now, updated_at=now)
+    session.add(row)
+    await session.flush()
+    for minutes in offsets:
+        session.add(EventReminder(event_id=row.id, minutes_before=minutes))
+    return row
 
 async def get_event(db, guild_id: int, event_id: int) -> CommunityEvent | None:
     async with db.sessions() as session:
@@ -139,6 +144,13 @@ async def register(db, guild_id: int, event_id: int, user_id: int, *, now: int |
         if locked.rowcount != 1:
             raise ValueError("Регистрация закрыта или мероприятие не найдено.")
         event = await session.get(CommunityEvent, event_id)
+        training = await session.scalar(select(GamingSession).where(GamingSession.event_id == event_id))
+        if training is not None:
+            eligible = await session.scalar(select(GamingMembership.id).join(GamingGroup).where(
+                GamingMembership.group_id == training.group_id, GamingMembership.user_id == user_id,
+                GamingMembership.status == "member", GamingGroup.archived_at.is_(None)))
+            if eligible is None:
+                raise ValueError("Тренировка доступна только участникам состава.")
         old = await session.scalar(select(EventSignup).where(
             EventSignup.event_id == event_id, EventSignup.user_id == user_id))
         if old is not None and old.status != "cancelled":

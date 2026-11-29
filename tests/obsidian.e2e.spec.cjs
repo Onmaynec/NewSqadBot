@@ -338,3 +338,26 @@ test("Automation: builder, dry run, persisted rule, one-click disable and journa
   await expect(row).toContainText("Запусков ещё нет.");
   expect(errors).toEqual([]);
 });
+
+test("Community & Gaming: calendar, clan history, tournament result and ranking",async({page})=>{
+  const errors=[];page.on("pageerror",error=>errors.push(error.message));
+  await login(page);
+  await page.locator('#navigation .nav-item[aria-label="Игровое сообщество"]').click();
+  const host=page.locator("#portal-section");
+  await expect(host.getByText(/QA Тренировка/)).toBeVisible();
+  const alpha=host.locator(".staff-card").filter({has:page.getByRole("heading",{name:/^#\d+ · QA Alpha$/})}).last();
+  await alpha.getByRole("button",{name:"История сессий"}).click();
+  await expect(alpha.getByText(/QA Тренировка/)).toBeVisible();
+  await page.locator('#navigation .nav-item[aria-label="Турниры"]').click();
+  const cup=host.locator(".staff-card").filter({has:page.getByRole("heading",{name:/^#\d+ · QA Кубок$/})}).last();
+  await expect(cup.getByText("QA Alpha")).toBeVisible();
+  await cup.getByRole("button",{name:"Начать турнир"}).click();
+  await cup.getByLabel("Счёт: QA Alpha").fill("2");
+  await cup.getByLabel("Счёт: QA Bravo").fill("0");
+  page.once("dialog",dialog=>dialog.accept());
+  await cup.getByRole("button",{name:"Записать результат"}).click();
+  await expect(cup.getByText("Чемпион: QA Alpha")).toBeVisible();
+  await page.locator('#navigation .nav-item[aria-label="Игровое сообщество"]').click();
+  await expect(host.getByText("3 оч. · 1 побед / 0 поражений")).toBeVisible();
+  expect(errors).toEqual([]);
+});

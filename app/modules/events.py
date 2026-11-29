@@ -14,6 +14,7 @@ from app.core.durations import parse_duration
 from app.core.permissions import can_manage_settings
 from app.models import MemberProgress
 from app.services import events as store
+from app.services import gaming
 from app.services.audit import log_event
 from app.services.membership_access import approved_member
 from app.ui.theme import LoggedView, card, notice
@@ -443,6 +444,59 @@ class Events(commands.Cog):
             await interaction.followup.send(embed=notice(message, kind="success"), ephemeral=True)
         except ValueError as exc:
             await interaction.followup.send(embed=notice(str(exc), kind="warning"), ephemeral=True)
+
+    @event.command(name="calendar", description="Календарь мероприятий и тренировок на ближайшие дни")
+    async def calendar(self, interaction: discord.Interaction, days: app_commands.Range[int, 1, 90] = 30) -> None:
+        from app.modules.gaming import answer, safe
+
+        if not await self._member(interaction.user) or not await self._enabled("events_enabled"):
+            await interaction.response.send_message("Мероприятия недоступны.", ephemeral=True)
+            return
+        rows = await gaming.calendar(self.bot.database, interaction.guild_id, days)
+        await answer(interaction, "NewSquad / Календарь", [
+            f"#{r['id']} · {safe(r['title'])} · <t:{r['starts_at']}:f> · {r['confirmed']} чел."
+            + (f" · серия #{r['series']}" if r["series"] else "")
+            + (f" · тренировка состава #{r['group']}" if r["group"] else "") for r in rows])
+
+    @event.command(name="series", description="Создать серию повторяющихся мероприятий")
+    async def series(self, interaction: discord.Interaction, title: str, description: str, starts: str,
+                     channel: discord.TextChannel, host: discord.Member,
+                     interval_days: app_commands.Range[int, 1, 30] = 7,
+                     occurrences: app_commands.Range[int, 2, 12] = 4,
+                     duration_minutes: app_commands.Range[int, 15, 1440] = 120,
+                     capacity: app_commands.Range[int, 0, 1000] = 0,
+                     reminders: str = "60,15", timezone_name: str | None = None,
+                     reward_xp: app_commands.Range[int, 0, 1000] = 0,
+                     reward_coins: app_commands.Range[int, 0, 1000] = 0) -> None:
+        from app.modules.gaming import answer
+
+        if (interaction.guild_id != self.bot.config.guild_id or not self._admin(interaction)
+                or channel.guild.id != interaction.guild_id or host.guild.id != interaction.guild_id
+                or not await self._enabled("events_enabled")):
+            await interaction.response.send_message("Только администрация; мероприятия должны быть включены.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            tz = timezone_name or self.bot.config.timezone
+            ident, rows = await gaming.create_series(self.bot.database, guild_id=interaction.guild_id,
+                creator_id=interaction.user.id, starts_at=store.local_to_utc(starts, tz), timezone_name=tz,
+                interval_days=interval_days, occurrences=occurrences, title=title, description=description,
+                channel_id=channel.id, host_id=host.id, duration_minutes=duration_minutes, capacity=capacity,
+                reminders=reminders, reward_xp=reward_xp, reward_coins=reward_coins)
+        except ValueError as exc:
+            await answer(interaction, "Серия мероприятий", [str(exc)])
+            return
+        failed = 0
+        for row in rows:
+            try:
+                await self._schedule_event(row)
+                await self._publish_event(row)
+            except Exception:
+                failed += 1
+                log.exception("Серия сохранена, восстановление event_id=%s", row.id)
+        await answer(interaction, "Серия мероприятий", [f"Серия #{ident}: сохранено {len(rows)} мероприятий, "
+            f"опубликовано и запланировано {len(rows)-failed}.",
+            "При ошибке публикация/расписание восстанавливаются при перезапуске." if failed else ""])
 
     @event.command(name="list", description="Показать мероприятия NewSquad")
     async def list_event(self, interaction: discord.Interaction) -> None:
