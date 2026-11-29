@@ -20,6 +20,7 @@ from app.core.module_loader import load_modules
 from app.core.observability import OperationalJournal
 from app.core.scheduler import Scheduler
 from app.ops.automatic_backup import BackupSettings, BackupWorker
+from app.services.automation import AutomationWorker
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,7 @@ class NewSqadBot(commands.Bot):
         self._web_runner = None
         self.operations = OperationalJournal(config.data_dir / "operations.json")
         self.backups: BackupWorker | None = None
+        self.automation: AutomationWorker | None = None
         # discord.py handles its own retry/backoff; count only surfaced HTTP errors.
         original_request = self.http.request
 
@@ -91,6 +93,8 @@ class NewSqadBot(commands.Bot):
         logger.info("Синхронизировано серверных команд: %s", len(synced))
         self.scheduler.start()
         self.events.start()
+        self.automation = AutomationWorker(self.database, self.config.guild_id, maintenance=self._moderation_maintenance)
+        self.automation.start()
         path = make_url(self.config.database_url).database
         if not path:
             raise RuntimeError("Неизвестный путь SQLite для резервного копирования")
@@ -104,6 +108,11 @@ class NewSqadBot(commands.Bot):
             self, password_hash=self.config.web_admin_password_hash,
             bind=self.config.web_admin_bind, port=self.config.web_admin_port,
         )
+
+    async def _moderation_maintenance(self):
+        cog = self.get_cog("Moderation")
+        if cog is not None and self.is_ready():
+            await cog.reconcile_timeouts()
 
     @staticmethod
     def _asyncio_error(loop: asyncio.AbstractEventLoop, context: dict) -> None:
@@ -128,10 +137,13 @@ class NewSqadBot(commands.Bot):
                         logger.error("Обнаружена остановка EventBus; выполняется перезапуск")
                         self.events.start()
                         self.operations.record("worker.event_bus_restarted")
+                    if self.automation is not None and not self.automation.running:
+                        self.automation.start()
+                        self.operations.record("worker.automation_restarted")
                 sqlite_ok = self.database is not None and await self.database.ping()
                 discord_ok = bool(self.is_ready() and self.get_guild(self.config.guild_id))
                 workers_ok = bool(self.scheduler and self.scheduler.running
-                                  and self.events and self.events.running)
+                                  and self.events and self.events.running and self.automation and self.automation.running)
                 ready = bool(self._startup_finished and sqlite_ok and discord_ok and workers_ok)
                 self._write_health(ready, phase="ready" if ready else "degraded",
                                    discord_ok=discord_ok, sqlite_ok=sqlite_ok)
@@ -151,6 +163,8 @@ class NewSqadBot(commands.Bot):
             "discord": discord_ok, "sqlite": sqlite_ok,
             "scheduler": bool(self.scheduler and self.scheduler.running),
             "event_bus": bool(self.events and self.events.running),
+            "automation": bool(self.automation and self.automation.running),
+            "automation_failures": self.automation.failures if self.automation else 0,
             "module_errors": [key for key, status in self.module_states.items() if status == "error"],
             "gateway_last_connected_at": self.operations.last_connected_at,
             "gateway_last_disconnected_at": self.operations.last_disconnected_at,
@@ -238,6 +252,8 @@ class NewSqadBot(commands.Bot):
             await runner.cleanup()
         if self.backups is not None:
             await self.backups.stop()
+        if self.automation is not None:
+            await self.automation.stop()
         if self.scheduler is not None:
             await self.scheduler.stop()
         if self.events is not None:

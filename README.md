@@ -102,6 +102,15 @@ docker compose run --rm --no-deps --entrypoint python bot -m app.ops.smoke
 
 Установка и обновление с миграцией базы: [RELEASE_2.0.0.md](docs/RELEASE_2.0.0.md).
 
+## Новое в v2.5.0 — Moderation & Automation
+
+- Карточки нарушений, связанные дела, баллы, настраиваемые уровни и шаблоны решений.
+- Апелляции участника и журнал рассмотрения, сверка завершённых временных наказаний.
+- Локальный конструктор сценариев: события, условия, действия, расписание, тестовый запуск, лимиты и журнал.
+- Сценарии не выполняют автоматические санкции; новые сценарии выключены по умолчанию. Миграция `0021_moderation_automation` сохраняет существующие данные.
+
+[Обновление, ограничения, откат и приёмка v2.5.0](docs/RELEASE_2.5.0.md).
+
 ## Новое в v2.4.0 — Obsidian Workspace 2.0
 
 - Единая очередь заявок, тикетов, жалоб, модерации и заказов с серверными фильтрами, пагинацией и сохранёнными представлениями.
@@ -239,6 +248,7 @@ tests/                      Python- и Node-регрессии
 - [Reliability & Operations v1.9.0](docs/RELEASE_1.9.0.md)
 - [Staff Command Center v2.0.0](docs/RELEASE_2.0.0.md)
 - [Member Journey, Support & Voice Rooms v2.1.0](docs/RELEASE_2.1.0.md)
+- [Moderation & Automation v2.5.0](docs/RELEASE_2.5.0.md)
 - [Obsidian Workspace 2.0 v2.4.0](docs/RELEASE_2.4.0.md)
 - [Commerce & Orders 2.0 v2.3.0](docs/RELEASE_2.3.0.md)
 - [Стабильность и восстановление v2.2.1](docs/RELEASE_2.2.1.md)

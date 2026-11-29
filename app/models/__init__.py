@@ -8,6 +8,14 @@ from app.models.live_ops import SupportSurvey, WebNotice, WebNoticeRead
 from app.models.member_journey import ApplicationChecklistItem, ApplicationFormType, VoiceOwnerPreference, VoiceUsageDay
 from app.models.membership import Application, ApplicationEvent
 from app.models.moderation import ModerationAction, ModerationCase
+from app.models.moderation_v2 import (
+    AppealEvent,
+    AutomationRule,
+    AutomationRun,
+    ModerationAppeal,
+    Violation,
+    ViolationCase,
+)
 from app.models.party import PartyListing, PartyMember
 from app.models.progression import ExperienceAward, MemberProfile, MemberProgress
 from app.models.roles import LevelRoleReward, RolePanel, RolePanelOption, TemporaryRole, WelcomeDelivery
@@ -40,6 +48,7 @@ __all__ = (
     "VoiceOwnerPreference", "VoiceUsageDay", "PartyListing", "PartyMember",
     "SupportSurvey", "WebNotice", "WebNoticeRead",
     "CommunityEvent", "EventSignup", "EventReminder", "Giveaway", "GiveawayEntry", "GiveawayDraw", "ModerationCase", "ModerationAction",
+    "AppealEvent", "AutomationRule", "AutomationRun", "ModerationAppeal", "Violation", "ViolationCase",
     "MemberProgress", "MemberProfile", "ExperienceAward",
     "Wallet", "CurrencyEntry", "ShopItem", "InventoryItem", "AchievementUnlock", "QuestClaim",
     "LevelRoleReward", "RolePanel", "RolePanelOption", "TemporaryRole", "WelcomeDelivery",

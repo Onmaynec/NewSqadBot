@@ -107,6 +107,10 @@ async def collect(bot) -> list[Diagnostic]:
             details += f" Ошибок с момента запуска: {process.failures}; последняя: {process.last_error}."
             level = "warning"
         result.append(Diagnostic(level, name, details))
+    automation = getattr(bot, "automation", None)
+    if automation is not None:
+        result.append(Diagnostic("ok" if automation.running and not automation.failures else "warning",
+                                 "Автоматизация", f"Работает: {automation.running}; ошибок за запуск: {automation.failures}."))
     failed = [name for name, status in getattr(bot, "module_states", {}).items() if status == "error"]
     if failed:
         result.append(Diagnostic("warning", "Модули", "Ошибки загрузки: " + ", ".join(failed)))

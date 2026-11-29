@@ -31,6 +31,7 @@ jobs:
           node --check app/web/static/store.js
           node --check app/web/static/staff.js
           node --check app/web/static/workspace.js
+          node --check app/web/static/moderation-v2.js
       - name: Проверка поведения консолидированной консоли в браузерной модели
         run: node --test tests/*.test.cjs
   docker:
@@ -88,7 +89,7 @@ jobs:
       - name: Chromium end-to-end tests
         run: npm run test:e2e
 
-  publish-v240:
+  publish-v250:
     # Выпуск только после четырёх успешных проверок на main.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [tests, browser, docker, security]
@@ -96,18 +97,18 @@ jobs:
     permissions:
       contents: write
     concurrency:
-      group: newsqadbot-release-v2.4.0
+      group: newsqadbot-release-v2.5.0
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Публикация v2.4.0
+      - name: Публикация v2.5.0
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION="$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' app/config.py)"
           test -n "$VERSION"
-          if [ "$VERSION" != "2.4.0" ]; then exit 0; fi
-          if gh release view v2.4.0 >/dev/null 2>&1; then exit 0; fi
-          gh release create v2.4.0 --target "$GITHUB_SHA" --title "NewSqadBot v2.4.0 — Obsidian Workspace 2.0" --notes-file docs/RELEASE_2.4.0.md --prerelease
+          if [ "$VERSION" != "2.5.0" ]; then exit 0; fi
+          if gh release view v2.5.0 >/dev/null 2>&1; then exit 0; fi
+          gh release create v2.5.0 --target "$GITHUB_SHA" --title "NewSqadBot v2.5.0 — Moderation & Automation" --notes-file docs/RELEASE_2.5.0.md --prerelease

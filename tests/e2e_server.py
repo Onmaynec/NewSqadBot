@@ -14,7 +14,7 @@ from aiohttp import web
 
 from app.config import GUILD_ID
 from app.core.database import Database, migrate
-from app.models import Application
+from app.models import Application, ModerationCase
 from app.services import store
 from app.web.auth import hash_password
 from app.web.server import create_app
@@ -82,6 +82,8 @@ def main():
         await store.make_order(database, GUILD_ID, 2, item.id, 9001)
         now = int(time.time())
         async with database.session() as session:
+            session.add(ModerationCase(guild_id=GUILD_ID,user_id=2,moderator_id=1,kind="warn",
+                                       reason="QA завершённое дело",status="revoked",created_at=now))
             session.add_all([Application(guild_id=GUILD_ID, user_id=100+i,
                 username=f"qa_candidate_{i}", name=f"Кандидат QA {i:02d}", age=21,
                 gender="male", inviter="Тест", created_at=now-i, status="pending")

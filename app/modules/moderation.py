@@ -23,6 +23,7 @@ from app.modules.moderation_views import ConfirmClear as ConfirmClear
 from app.modules.moderation_views import MemberCasesForm as MemberCasesForm
 from app.modules.moderation_views import ModerationPanel as ModerationPanel
 from app.services import moderation_cases as cases_store
+from app.services import moderation_v2
 from app.services.audit import log_event
 from app.services.moderation_policy import audit_reason, denied_target
 from app.ui.theme import BRAND_BLUE, panel_card
@@ -38,6 +39,7 @@ class Moderation(commands.Cog):
         self.bot.scheduler.register("moderation.unban", self._expire_ban)
         self._case_locks: dict[int, asyncio.Lock] = {}
         self._target_locks: dict[int, asyncio.Lock] = {}
+        self._timeout_cursor = 0
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
@@ -50,24 +52,35 @@ class Moderation(commands.Cog):
         guild = self.bot.get_guild(self.bot.config.guild_id)
         if not guild:
             return
-        for case in cases:
-            try:
-                current = await guild.fetch_ban(discord.Object(id=case.user_id))
-            except discord.NotFound:
-                await self.update_case(case.id, status="failed" if case.status == "pending" else "removed",
-                                       error="Нет соответствующего Discord-бана")
-                continue
-            except discord.HTTPException:
-                logger.exception("Ошибка сверки бана #%s", case.id)
-                continue
-            if not (current.reason or "").startswith(f"[NSB-{case.id:05d}]"):
-                await self.update_case(case.id, status="superseded", error="Бан заменён другим решением")
-                continue
-            if case.status == "pending":
-                await self.update_case(case.id, status="active")
-            if case.expires_at:
-                await self.bot.scheduler.schedule(job_key=f"moderation:unban:{case.id}",
-                    handler="moderation.unban", due_at=case.expires_at, payload={"case_id": case.id})
+        for candidate in cases:
+            async with self._case_locks.setdefault(candidate.id, asyncio.Lock()):
+                case = await self.get_case(candidate.id)
+                if not case or case.status not in ("active", "pending"):
+                    continue
+                try:
+                    current = await guild.fetch_ban(discord.Object(id=case.user_id))
+                except discord.NotFound:
+                    await self.update_case(case.id, status="failed" if case.status == "pending" else "removed",
+                                           error="Нет соответствующего Discord-бана")
+                    continue
+                except discord.HTTPException:
+                    logger.exception("Ошибка сверки бана #%s", case.id)
+                    continue
+                if not (current.reason or "").startswith(f"[NSB-{case.id:05d}]"):
+                    await self.update_case(case.id, status="superseded", error="Бан заменён другим решением")
+                    continue
+                if case.status == "pending":
+                    await self.update_case(case.id, status="active")
+                if case.expires_at is not None:
+                    job_key = f"moderation:unban:{case.id}"
+                    # If a previous job finished but the case is still active,
+                    # repair the deadline. Do not silently reset exhausted retries.
+                    async with self.bot.database.session() as session:
+                        await session.execute(update(ScheduledJob).where(
+                            ScheduledJob.job_key == job_key, ScheduledJob.status == "done").values(
+                            due_at=case.expires_at, status="pending", attempts=0, locked_until=0))
+                    await self.bot.scheduler.schedule(job_key=job_key, handler="moderation.unban",
+                        due_at=case.expires_at, payload={"case_id": case.id})
 
     @commands.Cog.listener()
     async def on_member_ban(self, guild: discord.Guild, user: discord.User) -> None:
@@ -97,7 +110,10 @@ class Moderation(commands.Cog):
                 ModerationCase.guild_id == guild.id, ModerationCase.user_id == user.id,
                 ModerationCase.kind == "ban", ModerationCase.status.in_(("active", "external_active"))))).all()
         for case in active:
-            await self.update_case(case.id, status="removed", closed_by=0)
+            async with self._case_locks.setdefault(case.id, asyncio.Lock()):
+                current = await self.get_case(case.id)
+                if current and current.status in ("active", "external_active"):
+                    await self.update_case(case.id, status="removed", closed_by=0)
 
     async def can_moderate(self, interaction: discord.Interaction, *, action: str | None = None) -> bool:
         if interaction.guild_id != self.bot.config.guild_id:
@@ -184,10 +200,16 @@ class Moderation(commands.Cog):
 
     async def _expire_ban(self, data: dict) -> None:
         case_id = int(data["case_id"])
+        async with self._case_locks.setdefault(case_id, asyncio.Lock()):
+            await self._expire_ban_locked(case_id)
+
+    async def _expire_ban_locked(self, case_id: int) -> None:
         case = await self.get_case(case_id)
         if not case or case.guild_id != self.bot.config.guild_id or case.status != "active" or case.kind != "ban":
             return
-        if case.expires_at and case.expires_at > time.time():
+        if case.expires_at is None:
+            return
+        if case.expires_at > time.time():
             # Clock changed; do not prematurely revoke.
             raise RuntimeError("Срок ещё не истёк")
         guild = self.bot.get_guild(self.bot.config.guild_id)
@@ -205,6 +227,71 @@ class Moderation(commands.Cog):
         await guild.unban(discord.Object(id=case.user_id), reason=f"[NSB-{case_id:05d}] Срок блокировки истёк")
         await self.update_case(case_id, status="expired", closed_by=0)
         await self.report(await self.get_case(case_id), "Временный бан завершён")
+
+    async def reconcile_timeouts(self) -> None:
+        """Discord itself expires timeouts. Only reconcile their local ledger."""
+        guild = self.bot.get_guild(self.bot.config.guild_id)
+        if guild is None:
+            return
+        now = int(time.time())
+        async with self.bot.database.sessions() as session:
+            ids = (await session.scalars(select(ModerationCase.id).where(
+                ModerationCase.guild_id == guild.id, ModerationCase.kind == "mute",
+                ModerationCase.status == "active", ModerationCase.expires_at <= now,
+                ModerationCase.id > self._timeout_cursor)
+                .order_by(ModerationCase.id).limit(20))).all()
+        self._timeout_cursor = ids[-1] if ids else 0
+        for ident in ids:
+            async with self._case_locks.setdefault(ident, asyncio.Lock()):
+                case = await self.get_case(ident)
+                if not case or case.status != "active" or not case.expires_at or case.expires_at > now:
+                    continue
+                try:
+                    member = await guild.fetch_member(case.user_id)
+                except discord.NotFound:
+                    await self.update_case(ident, status="removed", closed_by=0)
+                    continue
+                except discord.HTTPException:
+                    logger.warning("Не удалось сверить тайм-аут #%s; повторим", ident)
+                    continue
+                until = member.timed_out_until
+                if until is None or until.timestamp() <= time.time():
+                    await self.update_case(ident, status="expired", closed_by=0)
+                elif until.timestamp() > case.expires_at + 5:
+                    await self.update_case(ident, status="superseded", closed_by=0,
+                                           error="Discord-тайм-аут продлён или заменён")
+                # A short clock skew is retried on the next pass; no Discord mutation.
+
+    @m.command(name="appeal", description="Подать апелляцию по собственному делу")
+    async def appeal(self, interaction: discord.Interaction, number: int, reason: str) -> None:
+        if interaction.guild_id != self.bot.config.guild_id:
+            await interaction.response.send_message("Команда доступна только на NewSquad.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            row = await moderation_v2.submit_appeal(self.bot.database, interaction.guild_id,
+                                                    interaction.user.id, number, reason)
+            message = f"Апелляция #{row['id']} зарегистрирована. /m appeal_status"
+        except ValueError as exc:
+            message = str(exc)
+        await interaction.followup.send(message, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+    @m.command(name="appeal_status", description="Посмотреть статус собственной апелляции")
+    async def appeal_status(self, interaction: discord.Interaction, number: int) -> None:
+        if interaction.guild_id != self.bot.config.guild_id:
+            await interaction.response.send_message("Команда доступна только на NewSquad.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            row = await moderation_v2.appeal_detail(self.bot.database, interaction.guild_id, number,
+                                                   user=interaction.user.id)
+            last = row["history"][-1]
+            status = {"open": "Зарегистрирована", "in_review": "На рассмотрении",
+                      "accepted": "Удовлетворена", "rejected": "Отклонена"}[row["status"]]
+            message = f"Апелляция #{number} · дело #{row['case_id']} · {status}\n{last['note']}"
+        except ValueError as exc:
+            message = str(exc)
+        await interaction.followup.send(message, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     async def _ban(self, interaction: discord.Interaction, user: discord.User,
                    duration: str, reason: str | None) -> str:
