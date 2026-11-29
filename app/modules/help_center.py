@@ -33,6 +33,8 @@ CATEGORY_NAMES = {
     "wallet": "Кошелёк",
     "voice": "Голосовые комнаты",
     "party": "Поиск команды",
+    "squad": "Составы и кланы",
+    "tournament": "Турниры",
     "events": "Мероприятия",
     "event": "Мероприятия",
     "giveaway": "Розыгрыши",
@@ -45,7 +47,7 @@ CATEGORY_NAMES = {
 }
 CATEGORY_ORDER = (
     "help", "application", "profile", "profiles", "levels", "wallet",
-    "economy", "shop", "voice", "party", "events", "event", "giveaway",
+    "economy", "shop", "voice", "party", "squad", "tournament", "events", "event", "giveaway",
     "suggest", "quests", "achievements", "stats", "tickets",
     "ann", "announcements", "membership", "m", "welcome", "roles",
     "audit", "bot", "botsettings",
@@ -54,7 +56,8 @@ ADMIN_ROOTS = frozenset({"ann", "announcements", "botsettings", "m", "membership
 ADMIN_SUBCOMMANDS = {
     "/suggest configure", "/suggest status", "/suggest settings", "/suggest panel",
     "/suggest restore", "/stats configure", "/stats settings", "/stats panel",
-    "/event create", "/event cancel", "/event confirm",
+    "/event create", "/event cancel", "/event confirm", "/event series",
+    "/tournament create", "/tournament start", "/tournament cancel", "/tournament result",
     "/giveaway create", "/giveaway end", "/giveaway reroll",
 }
 

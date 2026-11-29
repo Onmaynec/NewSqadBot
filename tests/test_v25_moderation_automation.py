@@ -239,7 +239,7 @@ def test_v25_upgrade_preserves_workspace_and_cases(tmp_path):
     with sqlite3.connect(file) as conn:
         assert conn.execute("SELECT title FROM workspace_views").fetchone() == ("Вид",)
         assert conn.execute("SELECT reason FROM moderation_cases").fetchone() == ("Старое дело",)
-        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == ("0021_moderation_automation",)
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == ("0022_community_gaming",)
     old = restore(backup,tmp_path/"restored.db")
     verify(old)
     with sqlite3.connect(old) as conn:

@@ -191,7 +191,7 @@ def test_upgrade_from_commerce_preserves_rows_and_backup(tmp_path):
     migrate(url)
     verify(file)
     with sqlite3.connect(file) as conn:
-        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()==("0021_moderation_automation",)
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()==("0022_community_gaming",)
         assert conn.execute("SELECT stock FROM store_products").fetchone()==(5,)
         assert conn.execute("SELECT price_minor,discount_minor,expires_at FROM store_orders").fetchone()==(900,100,1000)
         assert conn.execute("SELECT notice_id,user_id FROM web_notice_reads").fetchone()==(1,3)

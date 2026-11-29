@@ -11,6 +11,7 @@ from discord.ext import commands
 
 from app.core.durations import parse_duration
 from app.core.permissions import can_manage_settings
+from app.services import gaming
 from app.services import party_finder as store
 from app.services.role_rules import is_approved
 from app.ui.theme import LoggedView, card, notice
@@ -253,7 +254,7 @@ class PartyFinder(commands.Cog):
     @party.command(name="create", description="Опубликовать поиск тиммейтов")
     async def create(self, interaction: discord.Interaction, game: str, description: str,
                      capacity: app_commands.Range[int, 2, 25] = 5, expires_in: str = "6h",
-                     start_in: str | None = None, voice: bool = False) -> None:
+                     start_in: str | None = None, voice: bool = False, squad: int | None = None) -> None:
         if not await self.enabled() or not await self.permitted(interaction.user):
             await interaction.response.send_message(embed=notice("Поиск доступен только участникам.", kind="warning"),
                                                     ephemeral=True)
@@ -285,7 +286,7 @@ class PartyFinder(commands.Cog):
             row = await store.create(self.bot.database, guild_id=interaction.guild_id,
                 owner_id=interaction.user.id, game=game, description=description, capacity=capacity,
                 expires_at=now + seconds, starts_at=now + start_seconds if start_seconds else None,
-                channel_id=channel.id, voice_requested=voice)
+                channel_id=channel.id, voice_requested=voice, group_id=squad)
             voice_ok = await self._create_voice(row, interaction.user) if voice else False
             row = await store.get(self.bot.database, row.guild_id, row.id)
             published = await self._publish(row)
@@ -365,6 +366,78 @@ class PartyFinder(commands.Cog):
             return
         await interaction.response.send_message("Приглашение отправлено.", ephemeral=True)
 
+    @party.command(name="profile", description="Сохранить игровой профиль; поиск только с согласия")
+    async def profile(self, interaction: discord.Interaction, game: str, rank: str, role: str,
+                      activity: str, visible: bool = False) -> None:
+        if not await self.enabled() or not await self.permitted(interaction.user):
+            await interaction.response.send_message("Игровой модуль недоступен.", ephemeral=True)
+            return
+        try:
+            await gaming.save_profile(self.bot.database, interaction.guild_id, interaction.user.id,
+                                      game, rank, role, activity, visible)
+            message = "Профиль сохранён. " + ("Виден в поиске." if visible else "Скрыт из поиска.")
+        except ValueError as exc:
+            message = str(exc)
+        await interaction.response.send_message(message, ephemeral=True)
+
+    @party.command(name="profiles", description="Посмотреть собственные игровые профили")
+    async def profiles(self, interaction: discord.Interaction) -> None:
+        from app.modules.gaming import answer, safe
+
+        if not await self.enabled() or not await self.permitted(interaction.user):
+            await interaction.response.send_message("Игровой модуль недоступен.", ephemeral=True)
+            return
+        rows = await gaming.profiles(self.bot.database, interaction.guild_id, user=interaction.user.id)
+        await answer(interaction, "NewSquad / Мои игровые профили", [
+            f"**{safe(r.game)}** · {safe(r.rank)} · {safe(r.role)} · {safe(r.activity)} · "
+            + ("виден" if r.visible else "скрыт") for r in rows])
+
+    @party.command(name="hide", description="Скрыть игровой профиль из подбора")
+    async def hide(self, interaction: discord.Interaction, game: str) -> None:
+        if not await self.enabled() or not await self.permitted(interaction.user):
+            await interaction.response.send_message("Игровой модуль недоступен.", ephemeral=True)
+            return
+        try:
+            await gaming.hide_profile(self.bot.database, interaction.guild_id, interaction.user.id, game)
+            message = "Профиль скрыт."
+        except ValueError as exc:
+            message = str(exc)
+        await interaction.response.send_message(message, ephemeral=True)
+
+    @party.command(name="match", description="Подобрать игроков по игре, рангу, роли и активности")
+    async def match(self, interaction: discord.Interaction, game: str, rank: str | None = None,
+                    role: str | None = None, activity: str | None = None) -> None:
+        from app.modules.gaming import answer, safe
+
+        if not await self.enabled() or not await self.permitted(interaction.user):
+            await interaction.response.send_message("Игровой модуль недоступен.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            rows = await gaming.profiles(self.bot.database, interaction.guild_id, game=game, rank=rank,
+                role=role, activity=activity, limit=100)
+            matches = []
+            for r in rows:
+                member = interaction.guild.get_member(r.user_id)
+                if r.user_id != interaction.user.id and await self.permitted(member):
+                    matches.append(f"<@{r.user_id}> · {safe(r.rank)} · {safe(r.role)} · {safe(r.activity)}")
+                if len(matches) >= 25:
+                    break
+            await answer(interaction, "NewSquad / Подбор игроков", matches)
+        except ValueError as exc:
+            await answer(interaction, "Подбор игроков", [str(exc)])
+
+    @party.command(name="history", description="История ваших игровых групп")
+    async def history(self, interaction: discord.Interaction) -> None:
+        from app.modules.gaming import answer, safe
+
+        if not await self.enabled() or not await self.permitted(interaction.user):
+            await interaction.response.send_message("Игровой модуль недоступен.", ephemeral=True)
+            return
+        rows = await gaming.party_history(self.bot.database, interaction.guild_id, interaction.user.id)
+        await answer(interaction, "NewSquad / История игр", [f"#{r.id} · {safe(r.game)} · "
+            f"<t:{r.created_at}:f> · {r.status}" for r in rows])
+
     @party.command(name="settings", description="Настройки поиска команды")
     async def settings(self, interaction: discord.Interaction) -> None:
         if not can_manage_settings(interaction, self.bot.config.owner_ids):
@@ -398,4 +471,7 @@ class PartyFinder(commands.Cog):
 
 
 async def setup(bot) -> None:
+    from app.modules.gaming import Gaming
+
     await bot.add_cog(PartyFinder(bot), guild=discord.Object(id=bot.config.guild_id))
+    await bot.add_cog(Gaming(bot), guild=discord.Object(id=bot.config.guild_id))

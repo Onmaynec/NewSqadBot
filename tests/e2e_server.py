@@ -15,7 +15,7 @@ from aiohttp import web
 from app.config import GUILD_ID
 from app.core.database import Database, migrate
 from app.models import Application, ModerationCase
-from app.services import store
+from app.services import gaming, store
 from app.web.auth import hash_password
 from app.web.server import create_app
 
@@ -80,7 +80,14 @@ def main():
         item = await store.save_product(database, GUILD_ID, sku="qa_order", title="QA test order",
             price_minor=2000, stock=3)
         await store.make_order(database, GUILD_ID, 2, item.id, 9001)
+        a = await gaming.create_group(database, GUILD_ID, 2, "QA Alpha", "CS2", "clan")
+        b = await gaming.create_group(database, GUILD_ID, 3, "QA Bravo", "CS2", "clan")
+        tournament = await gaming.create_tournament(database, GUILD_ID, 1, "QA Кубок", "CS2", 2, 1)
+        await gaming.register_team(database, GUILD_ID, tournament, a, 2)
+        await gaming.register_team(database, GUILD_ID, tournament, b, 3)
         now = int(time.time())
+        await gaming.training(database, GUILD_ID, a, 2, title="QA Тренировка",
+                              starts_at=now+3600, timezone_name="UTC", channel_id=100, duration_minutes=90)
         async with database.session() as session:
             session.add(ModerationCase(guild_id=GUILD_ID,user_id=2,moderator_id=1,kind="warn",
                                        reason="QA завершённое дело",status="revoked",created_at=now))
