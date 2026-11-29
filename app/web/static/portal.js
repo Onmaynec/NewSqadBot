@@ -20,7 +20,7 @@
     moder: ["Обзор", "Уведомления", "Заявки", "Тикеты", "Сотрудники", "Список участников", "Модерация"],
     admin: ["Обзор", "Уведомления", "Заявки", "Тикеты", "Качество поддержки", "Сотрудники", "Список участников", "Модерация",
             "Аналитика", "Рейтинги", "Активность", "Аудит", "Мероприятия", "Розыгрыши", "Предложения", "Голосовые комнаты", "Поиск команды"],
-    owner: ["Обзор", "Единая очередь", "Кандидаты и адаптация", "SLA поддержки", "Голосовые 2.0", "Мои задачи", "История сотрудников", "Шаблоны ответов", "Центр состояния", "Аналитика команды", "Уведомления", "Заявки", "Тикеты", "Качество поддержки", "Сотрудники", "Список участников", "Модерация",
+    owner: ["Обзор", "Единая очередь", "Кандидаты и адаптация", "SLA поддержки", "Голосовые 2.0", "Нарушения и апелляции", "Автоматизация", "Мои задачи", "История сотрудников", "Шаблоны ответов", "Центр состояния", "Аналитика команды", "Уведомления", "Заявки", "Тикеты", "Качество поддержки", "Сотрудники", "Список участников", "Модерация",
             "Аналитика", "Рейтинги", "Активность", "Аудит", "Мероприятия", "Розыгрыши",
             "Предложения", "Голосовые комнаты", "Поиск команды",
             "Магазин NS Coins", "Магазин заказов", "Панели ролей", "Правила ролей", "Категории тикетов", "Объявления"],
@@ -1024,6 +1024,14 @@
       if (kind.value === "ban") duration.placeholder = "Срок: 1d, 2w или per";
       if (kind.value === "mute") duration.placeholder = "Срок: 10m, 2h, 7d (максимум 28d)";
     });
+    const UI=window.ObsidianUI;
+    for(const field of [user,kind,duration,reason])UI.track(field);
+    if(window.portalRole()==="owner"){
+      const cfg=(await api("/api/moderation-v2/policy")).policy;
+      const template=UI.select("Шаблон причины",[["","— Шаблон —"],...cfg.templates.map((x,i)=>[String(i),x.title])]);
+      template.addEventListener("change",()=>{if(template.value!=="")reason.value=cfg.templates[Number(template.value)].body;});
+      form.append(template);
+    }
     form.append(user, kind, duration, reason);
     const issue = button("Выдать наказание", () => {}, "danger");
     issue.type = "submit";form.append(issue);
@@ -1037,11 +1045,12 @@
       if (!await confirmAction("Подтвердить наказание?", question, "Выполнить")) return;
       issue.disabled = true;
       try {
+        const snapshot=UI.snapshot([user,kind,duration,reason]);
         const data = await api("/api/portal/moderation",
           {method: "POST", body: {kind: kind.value, user_id: user.value.trim(),
                                  reason: reason.value, duration: duration.value}});
-        window.portalToast(data.message);
-        reason.value = "";
+        UI.saved(snapshot);window.portalToast(data.message);
+        if(reason.value===snapshot[3][1]){reason.value="";UI.saved(UI.snapshot([reason]));}
         await update();
       } catch (error) {window.portalToast(error.message, true);}
       finally {issue.disabled = false;}
@@ -1104,6 +1113,14 @@
       ]) fields.append(append(e("div","portal-detail-field"),
                               e("span","",key),e("strong","",val)));
       wrap.append(fields);
+      if(data.score&&window.ModerationV2){
+        const score=data.score, related=e("div","staff-card");
+        related.append(e("h3","","Нарушения и баллы"),e("p","portal-muted","Баллы: "+score.points+" за "+score.window_days+" дн."),
+          e("p","portal-muted",data.violation?"Карточка #"+data.violation.id+" · "+data.violation.title:"Дело не связано с карточкой нарушения."),
+          button("Нарушения участника",()=>window.ModerationV2.prepareCase(row.user_id,data.violation?null:id)));
+        if(data.violation)for(const other of data.violation.case_ids.filter(x=>x!==id))related.append(button("Дело #"+other,()=>void window.portalOpenRecord("moderation",other)));
+        wrap.append(related);
+      }
       const actions = e("div","portal-actions");
       actions.append(button("← Все дела",() => {void render("Модерация");}));
       async function mutate(action,value,confirm) {
@@ -1448,7 +1465,10 @@
     if (group !== "Тикеты") stopTicketRefresh();
     if (group !== "Обзор") stopLive();
     else startLive();
-    if (window.StaffCenter?.loaders[group]) {
+    if (window.ModerationV2?.loaders[group]) {
+      descriptions[group] = window.ModerationV2.descriptions[group];
+      await load(group, window.ModerationV2.loaders[group]);
+    } else if (window.StaffCenter?.loaders[group]) {
       descriptions[group] = window.StaffCenter.descriptions[group];
       await load(group, window.StaffCenter.loaders[group]);
     } else if (window.Management?.loaders[group]) {

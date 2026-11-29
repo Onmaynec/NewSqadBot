@@ -227,7 +227,7 @@ test("Workspace 2.0: virtual queue, saved view, exact order record, draft and no
   const dialog=page.getByRole("dialog",{name:"Карточка участника"});
   await expect(dialog).toContainText("Discord ID: 2");
   await expect(dialog).toContainText("QA test order");
-  await dialog.getByRole("button",{name:"Открыть",exact:true}).click();
+  await dialog.locator(".staff-row").filter({hasText:"QA test order"}).getByRole("button",{name:"Открыть",exact:true}).click();
   await expect(page.locator("#breadcrumb")).toHaveText("Магазин заказов");
   const order=host.locator(".staff-row").filter({hasText:"QA test order"});
   await expect(order).toHaveCount(1);
@@ -283,4 +283,58 @@ test("Workspace 2.0: small screens keep bounded pages and no horizontal overflow
   await expect(page.locator("#portal-section")).toContainText("Страница 1");
   await expect(page.locator(".ob-virtual-list")).toHaveCount(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+});
+
+test("Moderation 2.0: linked violation, appeal decision history and score",async({page})=>{
+  const errors=[];page.on("pageerror",e=>errors.push(e.message));
+  await login(page);
+  await page.locator('#navigation .nav-item[aria-label="Нарушения и апелляции"]').click();
+  const host=page.locator("#portal-section");
+  const card=host.locator(".staff-card").filter({has:page.getByRole("heading",{name:"Карточка нарушения",exact:true})});
+  await card.getByLabel("Discord ID участника",{exact:true}).fill("2");
+  await card.getByLabel("Название нарушения").fill("QA нарушение");
+  await card.getByLabel("Описание и связь с правилами").fill("Проверенное нарушение правил.");
+  await card.getByLabel("Баллы нарушения").fill("6");
+  await card.getByLabel("Номера дел через запятую").fill("1");
+  await card.getByRole("button",{name:"Создать карточку"}).click();
+  await expect(host.getByText(/Баллы: 6 \/ 90 дн./)).toBeVisible();
+  await expect(host.getByRole("heading",{name:/QA нарушение/})).toBeVisible();
+  await host.getByLabel("Номер дела для апелляции").fill("1");
+  await host.getByLabel("Текст апелляции").fill("Прошу пересмотреть решение по делу.");
+  await host.getByRole("button",{name:"Зарегистрировать апелляцию"}).click();
+  const appeal=host.locator(".staff-card").filter({has:page.locator("h3").filter({hasText:/^Апелляция #/})}).last();
+  await expect(appeal).toHaveCount(1);
+  await appeal.getByLabel("Решение по апелляции").selectOption("accepted");
+  await appeal.getByLabel("Обоснование решения (видно участнику)").fill("Результат проверки.");
+  await appeal.getByRole("button",{name:"Записать решение"}).click();
+  await expect(appeal.getByRole("heading",{name:/Удовлетворена/})).toBeVisible();
+  await appeal.getByRole("button",{name:"История рассмотрения"}).click();
+  await expect(appeal).toContainText("Результат проверки.");
+  await appeal.getByRole("button",{name:"Открыть дело"}).click();
+  await expect(page.locator("#breadcrumb")).toHaveText("Модерация");
+  await expect(host).toContainText("Карточка #1 · QA нарушение");
+  expect(errors).toEqual([]);
+});
+
+test("Automation: builder, dry run, persisted rule, one-click disable and journal",async({page})=>{
+  const errors=[];page.on("pageerror",e=>errors.push(e.message));
+  await login(page);
+  await page.locator('#navigation .nav-item[aria-label="Автоматизация"]').click();
+  const host=page.locator("#portal-section");
+  await host.getByLabel("Название сценария").fill("QA сценарий");
+  await host.getByLabel("Событие",{exact:true}).selectOption("schedule");
+  await host.getByLabel("Действие",{exact:true}).selectOption("notice");
+  await host.getByLabel("Интервал (минуты)").fill("5");
+  await host.getByRole("button",{name:"Тестовый запуск",exact:true}).click();
+  await expect(host.getByText(/Сработает:.*без изменений/)).toBeVisible();
+  await host.getByRole("button",{name:"Сохранить выключенным",exact:true}).click();
+  const row=host.locator(".staff-card").filter({has:page.getByRole("heading",{name:/^#\d+ · QA сценарий$/})}).last();
+  await expect(row).toHaveCount(1);
+  await row.getByRole("button",{name:"Включить",exact:true}).click();
+  await expect(row.getByRole("button",{name:"Отключить",exact:true})).toBeVisible();
+  await row.getByRole("button",{name:"Отключить",exact:true}).click();
+  await expect(row.getByRole("button",{name:"Включить",exact:true})).toBeVisible();
+  await row.getByRole("button",{name:"Журнал выполнения"}).click();
+  await expect(row).toContainText("Запусков ещё нет.");
+  expect(errors).toEqual([]);
 });

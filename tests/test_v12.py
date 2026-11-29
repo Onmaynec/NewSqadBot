@@ -29,10 +29,10 @@ def test_v12_schema_and_discord_components(tmp_path):
     url = database_url(tmp_path)
     migrate(url)
     migrate(url)
-    assert VERSION == "2.4.0"
+    assert VERSION == "2.5.0"
     assert implemented("suggestions")
     with sqlite3.connect(tmp_path / "suggestions.db") as conn:
-        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0020_workspace"
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0021_moderation_automation"
         tables = {r[0] for r in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
         assert {

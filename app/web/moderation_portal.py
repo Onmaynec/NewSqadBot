@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from aiohttp import web
 
-from app.services import moderation_cases
+from app.services import moderation_cases, moderation_v2
 from app.web.server import guild_for, json_payload, require_csrf, require_role, state
 
 
@@ -57,6 +57,8 @@ async def case_detail(request: web.Request) -> web.Response:
         raise web.HTTPNotFound(text="Дело не найдено.")
     timeline = await moderation_cases.actions(bot.database, bot.config.guild_id, case_id, limit=40)
     return web.json_response({"case": public_case(rows[0]),
+                              "violation": await moderation_v2.case_violation(bot.database, bot.config.guild_id, case_id),
+                              "score": await moderation_v2.score(bot.database, bot.config.guild_id, rows[0].user_id),
                               "history": [{"action": step.action, "actor_id": str(step.actor_id),
                                            "details": step.details, "at": step.created_at}
                                           for step in timeline]})
