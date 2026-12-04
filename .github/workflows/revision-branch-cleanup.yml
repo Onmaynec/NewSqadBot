@@ -1,0 +1,86 @@
+name: Ревизия слитых веток
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/revision-branch-cleanup.yml']
+permissions:
+  contents: write
+  pull-requests: read
+  actions: read
+concurrency:
+  group: revision-branch-cleanup
+  cancel-in-progress: false
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Удалить только заранее проверенные ветки
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          skipped=0
+          deleted=0
+          while read -r branch expected; do
+            test "$branch" != main
+            git check-ref-format "refs/heads/$branch"
+            [[ "$expected" =~ ^[0-9a-f]{40}$ ]]
+            ref="refs/heads/$branch"
+            current="$(git ls-remote --heads origin "$ref" | cut -f1)"
+            if [[ -z "$current" ]]; then
+              echo "Already absent: $branch"
+              continue
+            fi
+            if [[ "$current" != "$expected" ]] || ! git merge-base --is-ancestor "$expected" origin/main; then
+              echo "Skipped changed or non-ancestor branch: $branch"
+              skipped=$((skipped+1))
+              continue
+            fi
+            encoded="$(jq -rn --arg ref "$branch" '$ref|@uri')"
+            protected="$(gh api "/repos/$GITHUB_REPOSITORY/branches/$encoded" --jq .protected)"
+            heads="$(gh api -X GET "/repos/$GITHUB_REPOSITORY/pulls" -f state=open -f "head=$GITHUB_REPOSITORY_OWNER:$branch" --jq length)"
+            bases="$(gh api -X GET "/repos/$GITHUB_REPOSITORY/pulls" -f state=open -f "base=$branch" --jq length)"
+            active=0
+            for status in queued in_progress waiting pending requested; do
+              count="$(gh api -X GET "/repos/$GITHUB_REPOSITORY/actions/runs" -f "branch=$branch" -f "status=$status" --jq .total_count)"
+              active=$((active+count))
+            done
+            if [[ "$protected" != false || "$heads" != 0 || "$bases" != 0 || "$active" != 0 ]]; then
+              echo "Skipped protected/active branch: $branch"
+              skipped=$((skipped+1))
+              continue
+            fi
+            # Recheck the latest main and its tree, not the initial checkout.
+            git fetch origin main
+            if ! git merge-base --is-ancestor "$expected" origin/main; then
+              echo "Skipped: ancestry changed: $branch"
+              skipped=$((skipped+1))
+              continue
+            fi
+            if git grep -I -q -F "$branch" origin/main -- . ':!.github/workflows/revision-branch-cleanup.yml'; then
+              echo "Skipped reference in main: $branch"
+              skipped=$((skipped+1))
+              continue
+            else
+              test "$?" -eq 1
+            fi
+            git push --force-with-lease="$ref:$expected" origin ":$ref"
+            echo "Removed $branch ($expected); preserved by main"
+            deleted=$((deleted+1))
+          done <<'BRANCHES'
+          docs/web-portal-safe-oauth-first 49184ffdf29ac4ef480f48a2cd0797ae92f0584f
+          feature/v1.7.0-support-quality-live-ops 70748ee108b3555e4515be3c169b2cdfe7c660d9
+          feature/web-portal-completion-v1 fe3b12713dbc13fa78b312aa5b4bf6811c4aee8a
+          feature/web-portal-discord-oauth-rbac 661c8e16635afd1d8cef9b1565d4ead9e3b7730e
+          fix/web-dashboard-bulk-dark-snowflakes ac9436577ca531a9ec5585a14a98ef7e9fc1f5db
+          release/v1.4.0-core-stability 193a7feeffea0851640bd8de992074cb2b279be5
+          release/v1.5.0-community-systems f0e8fe8d2d76a11f41983170d0dee0ce70ec62f2
+          release/v1.6.0-production-platform bbe253b8d18f55afb8f9f621386def983c8f9e20
+          BRANCHES
+          echo "Deleted: $deleted; skipped: $skipped"
+          test "$skipped" -eq 0
